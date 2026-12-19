@@ -395,7 +395,7 @@ mod tests {
     use imessage_database::tables::{chat::Chat, messages::Message};
 
     use crate::{
-        Config, HTML, Options, TXT,
+        Config, HTML, JSON, Options, TXT,
         app::{contacts::Name, export_type::ExportType, runtime::ORPHANED},
         exporters::shared::driver::{MessageWriter, get_or_create_file_for, run_export},
     };
@@ -484,6 +484,26 @@ mod tests {
         // Birth time is settable only on macOS and Windows.
         #[cfg(any(target_vendor = "apple", windows))]
         assert_eq!(seconds(metadata.created().unwrap()), earliest);
+    }
+
+    /// Every line of a JSON export is one complete JSON object.
+    #[test]
+    fn can_write_json_lines_export() {
+        let config = Config::fake_app(Options::fake_options(ExportType::Json));
+        let (earliest, latest) = expected_span(&config);
+
+        let mut exporter = JSON::new(&config).unwrap();
+        run_export(&mut exporter).unwrap();
+
+        let contents = read_to_string(orphaned_file(&config, "jsonl")).unwrap();
+        let records: Vec<jzon::JsonValue> = contents
+            .lines()
+            .map(|line| jzon::parse(line).expect("each line is one JSON object"))
+            .collect();
+        assert!(!records.is_empty(), "export wrote no messages");
+        assert!(contents.ends_with('\n'));
+        assert!(records.iter().all(|record| record["guid"].is_string()));
+        assert_ne!(earliest, latest);
     }
 
     #[test]

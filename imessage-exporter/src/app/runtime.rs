@@ -28,7 +28,7 @@ use imessage_database::{
 };
 
 use crate::{
-    HTML, TXT,
+    HTML, JSON, TXT,
     app::{
         compatibility::attachment_manager::AttachmentManagerMode, contacts::Name,
         data_source::DataSource, error::RuntimeError, export_type::ExportType, options::Options,
@@ -691,6 +691,9 @@ impl Config {
                 }
                 ExportType::Txt => {
                     run_export(&mut TXT::new(self)?)?;
+                }
+                ExportType::Json => {
+                    run_export(&mut JSON::new(self)?)?;
                 }
             }
         }

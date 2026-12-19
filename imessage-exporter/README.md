@@ -1,6 +1,6 @@
 # Binary Documentation
 
-The `imessage-exporter` binary exports iMessage data to `txt` or `html` formats. It can also run diagnostics to find problems with the iMessage database.
+The `imessage-exporter` binary exports iMessage data to `txt`, `html`, or `json` formats. It can also run diagnostics to find problems with the iMessage database.
 
 ## Installation
 
@@ -47,7 +47,7 @@ The [releases page](https://github.com/ReagentX/imessage-exporter/releases) prov
 -d, --diagnostics
         Print diagnostic information and exit
         
--f, --format <txt, html>
+-f, --format <txt, html, json>
         Specify a single file format to export messages into
         
 -c, --copy-method <clone, basic, full, disabled>
@@ -162,6 +162,12 @@ Export as `txt` and copy attachments in their original formats from the default 
 imessage-exporter -f txt -o output -c clone
 ```
 
+Export as `json` (one JSON object per line) and copy attachments in their original formats from the default iMessage Database location to a new folder in the current working directory called `output`:
+
+```zsh
+imessage-exporter -f json -o output -c clone
+```
+
 Export as `txt` from an iPhone backup located at `~/iphone_backup_latest` to a new folder in the current working directory called `backup_export`:
 
 ```zsh
@@ -240,6 +246,36 @@ imessage-exporter -f html -t "@"
 - The exporter can set creation time only on macOS and Windows. On other platforms, this option changes transcript modification times but no attachment timestamps.
 - Re-exporting content can leave the same modification time when the latest rendered message has not changed. Any process that uses only modification time to detect rewritten files can therefore miss the new contents.
 - A stamped transcript file's timestamps no longer record when the current export wrote it.
+
+### JSON Exports
+
+`json` exports write [JSON Lines](https://jsonlines.org): one `.jsonl` file per conversation, with one JSON object per line for each message or announcement, in date order. Tapbacks and threaded replies are nested in the message they belong to.
+
+Each message object has these fields:
+
+- `type`: `message` or `announcement`
+- `rowid`, `guid`, `chat_id`, `handle_id`, `service`
+- `date`, `date_read`, `date_delivered`, `date_edited`: RFC 3339 in the local time zone, or `null` when unset
+- `is_from_me`, `sender` (the resolved display name), `subject`, `is_deleted`, `is_reply`, `thread_originator_guid`, `expressive`, `call` (`facetime` or `shareplay`), `shared_location` (`started` or `stopped`)
+- `parts`: one entry per message part, each with a `body`, its `tapbacks`, and its `replies`
+
+A part `body` has a `type`:
+
+- `text`: the plain `text`, plus `content`, the text segments and inline attachments in order; each text segment lists its `effects` (styles, animations, mentions, links, and detected data)
+- `edited`: the edit `history`, each entry with a `date` and `text`
+- `retracted`: who unsent the part (`unsent_by`) and how long after sending (`unsent_after`)
+- `app`: an `app` object whose `kind` names the balloon (`url`, `music`, `poll`, `handwriting`, `business_quick_reply`, and so on)
+- `attachment`, `sticker`, or `empty`
+
+Attachments carry the `path` of the exported file (relative to the export directory), the original `filename`, `mime_type`, `uti`, `total_bytes`, and any audio `transcription`.
+
+Announcements carry an `event` (for example `name_changed` or `participant_added`), its `actor`, and the event's details.
+
+Example line (synthetic data):
+
+```json
+{"type":"message","rowid":105,"guid":"GUID-105","chat_id":4,"service":"iMessage","date":"2020-08-24T15:14:20-07:00","is_from_me":true,"sender":"Me","handle_id":0,"date_read":null,"date_delivered":null,"date_edited":null,"subject":null,"is_deleted":false,"is_reply":false,"thread_originator_guid":null,"expressive":null,"call":null,"shared_location":null,"parts":[{"body":{"type":"text","text":"Yes, 7pm","content":[{"type":"text","text":"Yes, 7pm","effects":[]}]},"tapbacks":[],"replies":[]}]}
+```
 
 ### HTML Exports
 

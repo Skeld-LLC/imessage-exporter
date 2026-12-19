@@ -3,7 +3,7 @@
 mod app;
 mod exporters;
 
-pub use exporters::{html::HTML, txt::TXT};
+pub use exporters::{html::HTML, json::JSON, txt::TXT};
 
 use std::process::ExitCode;
 
