@@ -25,7 +25,7 @@ fn main() -> ExitCode {
                 // Resolve the filtered contacts, if provided
                 app.resolve_filtered_handles();
 
-                if let Err(why) = app.start() {
+                if let Err(why) = app.resolve_selected_chats().and_then(|()| app.start()) {
                     eprintln!("Unable to export: {why}");
                     return ExitCode::FAILURE;
                 }
