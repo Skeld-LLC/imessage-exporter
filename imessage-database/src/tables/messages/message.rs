@@ -517,6 +517,25 @@ fn read_av_mode(summary: &Value) -> Option<ConversationAVMode> {
     )
 }
 
+/// `true` when binary plist bytes may hold `key` as a dictionary key.
+///
+/// A binary plist stores an ASCII string shorter than 15 bytes as the marker
+/// `0x50 | len` followed by its bytes. Summary keys are that short, so this
+/// scans for the encoded key instead of decoding the plist for every row. A
+/// false positive costs one plist decode.
+fn may_hold_bplist_key(summary: &[u8], key: &[u8]) -> bool {
+    let Some(marker) = u8::try_from(key.len())
+        .ok()
+        .filter(|len| *len < 0x0F)
+        .map(|len| 0x50 | len)
+    else {
+        return false;
+    };
+    summary
+        .windows(key.len() + 1)
+        .any(|window| window[0] == marker && &window[1..] == key)
+}
+
 /// `true` for `true` or a nonzero integer under `uat` in `message_summary_info`.
 fn marks_unattributed(summary: &Value) -> bool {
     match summary.as_dictionary().and_then(|dict| dict.get("uat")) {
@@ -535,7 +554,9 @@ impl Message {
     /// non-nullness of `payload_data`, including non-blob values.
     /// Parse summary bytes only for:
     ///
-    /// - edited messages ([`Self::is_edited`]), to populate [`Self::edited_parts`];
+    /// - edited messages (nonzero [`Self::date_edited`]), to populate [`Self::edited_parts`];
+    /// - messages whose summary lists unsent parts under `rp`, which can
+    ///   happen while `date_edited` is `0`, also to populate [`Self::edited_parts`];
     /// - group events (`item_type` 1–3), to populate [`Self::is_unattributed`];
     /// - FaceTime or SharePlay rows (`item_type` 6), to populate [`Self::conversation_av_mode`].
     ///
@@ -550,16 +571,21 @@ impl Message {
         // Check whether summary fields are needed before parsing the plist: we decode every row here.
         let is_group_event = matches!(self.item_type, 1..=3);
         let is_shareplay = self.is_shareplay();
-        let is_edited = self.is_edited();
-        let summary = (is_group_event || is_shareplay || is_edited)
+        let has_edit_date = self.date_edited != 0;
+        // Messages can list unsent parts under `rp` without setting `date_edited`.
+        let may_be_unsent =
+            message_summary_info.is_some_and(|bytes| may_hold_bplist_key(bytes, b"rp"));
+        let summary = (is_group_event || is_shareplay || has_edit_date || may_be_unsent)
             .then_some(message_summary_info)
             .flatten()
             .and_then(|bytes| Value::from_reader(Cursor::new(bytes)).ok());
 
+        // Without an edit date, keep the edit record only if it marks a part unsent.
         let edited_parts = summary
             .as_ref()
-            .filter(|_| is_edited)
-            .and_then(|payload| EditedMessage::from_map(payload).ok());
+            .filter(|_| has_edit_date || may_be_unsent)
+            .and_then(|payload| EditedMessage::from_map(payload).ok())
+            .filter(|parts| has_edit_date || parts.has_unsent_parts());
         let is_unattributed = is_group_event && summary.as_ref().is_some_and(marks_unattributed);
         let conversation_av_mode = summary
             .as_ref()
@@ -763,10 +789,20 @@ impl Message {
         matches!(self.variant(), Variant::PollUpdate)
     }
 
-    /// `true` when the message was [`edited`](crate::message_types::edited).
+    /// `true` when the message was [`edited`](crate::message_types::edited)
+    /// or had a part unsent.
+    ///
+    /// Messages sets [`date_edited`](Self::date_edited) for most edits and
+    /// unsends, but some unsent rows keep `date_edited` at `0` and record the
+    /// unsend only in the `rp` key of `message_summary_info`. Those rows count
+    /// as edited once [`edited_parts`](Self::edited_parts) is populated.
     #[must_use]
     pub fn is_edited(&self) -> bool {
         self.date_edited != 0
+            || self
+                .edited_parts
+                .as_ref()
+                .is_some_and(EditedMessage::has_unsent_parts)
     }
 
     /// `true` when the specified message component was [edited](crate::message_types::edited::EditStatus::Edited).

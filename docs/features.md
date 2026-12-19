@@ -50,6 +50,7 @@ This tool targets the current latest public release for Messages.app. It may wor
       - Edited messages received before Ventura display as normal messages without history
     - Unsent messages
       - No content, but are noted in context
+      - Detected from `message_summary_info` even when the row has no edit date
   - Recently deleted messages are recovered when available
 - Multi-part messages
   - iMessages can have multiple parts, denoted by ranges in `typedstream` message body data
