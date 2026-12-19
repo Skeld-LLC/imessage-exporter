@@ -51,12 +51,12 @@ pub const OPTION_USE_MESSAGE_TIMES: &str = "use-message-times";
 pub const OPTION_NO_READ_RECEIPTS: &str = "no-read-receipts";
 
 // Other CLI Text
-pub const SUPPORTED_FILE_TYPES: &str = "txt, html";
+pub const SUPPORTED_FILE_TYPES: &str = "txt, html, json";
 pub const SUPPORTED_PLATFORMS: &str = "macOS, iOS";
 pub const SUPPORTED_ATTACHMENT_MANAGER_MODES: &str = "clone, basic, full, disabled";
 pub const ABOUT: &str = concat!(
     "The `imessage-exporter` binary exports iMessage data to\n",
-    "`txt` or `html` formats. It can also run diagnostics\n",
+    "`txt`, `html`, or `json` formats. It can also run diagnostics\n",
     "to find problems with the iMessage database."
 );
 
@@ -393,7 +393,7 @@ fn validate_path(
         // Ensure the directory exists and does not contain files of the same export type
         match resolved_path.read_dir() {
             Ok(files) => {
-                let export_type_extension = export_type.to_string();
+                let export_type_extension = export_type.extension().trim_start_matches('.');
                 for file in files.flatten() {
                     if file
                         .path()
@@ -745,6 +745,18 @@ mod arg_tests {
         };
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn can_build_option_export_json() {
+        let dir = unique_test_dir("build-option-export-json");
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        let args =
+            get_command().get_matches_from(["imessage-exporter", "-f", "json", "-o", &dir_str]);
+        let actual = Options::from_args(&args).unwrap();
+
+        assert_eq!(actual.export_type, Some(ExportType::Json));
     }
 
     #[test]
@@ -1337,6 +1349,32 @@ mod path_tests {
         let result = validate_path(export_path, export_type.as_ref());
 
         assert_eq!(result.unwrap(), dir);
+    }
+
+    #[test]
+    fn cant_validate_existing_json_lines() {
+        let dir = unique_test_dir("validate-existing-jsonl");
+        fs::File::create(dir.join("fake.jsonl")).unwrap();
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        let error = validate_path(Some(&dir_str), Some(&ExportType::Json)).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid options!\nSpecified export path {} contains existing \"json\" export data!",
+                dir.display()
+            )
+        );
+    }
+
+    #[test]
+    fn can_validate_json_beside_txt() {
+        let dir = unique_test_dir("validate-json-beside-txt");
+        fs::File::create(dir.join("fake.txt")).unwrap();
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        assert!(validate_path(Some(&dir_str), Some(&ExportType::Json)).is_ok());
     }
 
     #[test]
