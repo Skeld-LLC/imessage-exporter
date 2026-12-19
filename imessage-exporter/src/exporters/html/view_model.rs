@@ -319,6 +319,9 @@ pub(super) struct MessageVM<'a> {
     pub read_after: String,
     pub reply_anchor: Option<ReplyAnchorKind>,
     pub sender: &'a str,
+    /// Who a message in a shared emergency transcript was sent to. Escaped
+    /// by the template.
+    pub transcript_label: Option<String>,
     pub is_deleted: bool,
     pub subject: Option<&'a str>,
     /// FaceTime or SharePlay marker

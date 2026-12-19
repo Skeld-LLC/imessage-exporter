@@ -174,6 +174,16 @@ pub trait MessageWriter<'a>: MessageFormatter<'a> {
     /// headers on group-name collisions). Return `Ok(())` to emit nothing.
     fn write_file_header(file: &mut BufWriter<File>) -> Result<(), RuntimeError>;
 
+    /// Write the notice that opens a transcript sharing chat
+    /// ([`Chat::is_transcript_sharing`](imessage_database::tables::chat::Chat::is_transcript_sharing)),
+    /// naming `sharer`, the person who contacted emergency services. Called
+    /// after [`write_file_header`](Self::write_file_header) when the chat file
+    /// is first created, so it precedes the first message.
+    fn write_transcript_notice(
+        file: &mut BufWriter<File>,
+        sharer: &str,
+    ) -> Result<(), RuntimeError>;
+
     /// Write a per-file footer. Called for every cached chat file and the
     /// orphaned file after iteration ends. Return `Ok(())` to emit nothing.
     fn write_file_footer(file: &mut BufWriter<File>) -> Result<(), RuntimeError>;
@@ -238,6 +248,12 @@ where
                     let mut buf = BufWriter::with_capacity(FILE_BUFFER_CAPACITY, file);
                     if !file_exists {
                         W::write_file_header(&mut buf)?;
+                        if chatroom.is_transcript_sharing() {
+                            W::write_transcript_notice(
+                                &mut buf,
+                                config.transcript_sharer(chatroom, message),
+                            )?;
+                        }
                     }
                     Ok(entry.insert(buf))
                 }
@@ -621,5 +637,91 @@ mod tests {
         let first = html.find("<p>first</p>").expect("first chat written");
         let second = html.find("<p>second</p>").expect("second chat written");
         assert!(first < second, "messages stay in database order");
+    }
+
+    fn add_transcript_chat(config: &mut Config, rowid: i32, identifier: &str) {
+        config.chatrooms.insert(
+            rowid,
+            Chat {
+                rowid,
+                chat_identifier: identifier.to_string(),
+                service_name: Some("iMessageLite".to_string()),
+                display_name: None,
+                is_filtered: None,
+                is_blackholed: None,
+                is_pending_review: None,
+            },
+        );
+        config.real_chatrooms.insert(rowid, rowid);
+        config
+            .chatroom_participants
+            .insert(rowid, BTreeSet::from([rowid]));
+        config.real_participants.insert(rowid, rowid);
+        config
+            .participants
+            .insert(rowid, Name::fake_name("Sample Contact"));
+    }
+
+    /// Open the chat file for one message in `chat_id`, write `marker` after
+    /// anything the driver wrote, and return the finished file.
+    fn chat_file_with<'a, W: MessageWriter<'a>>(
+        exporter: &mut W,
+        config: &Config,
+        chat_id: i32,
+        marker: &str,
+    ) -> String {
+        get_or_create_file_for(exporter, &message_in(chat_id, 0))
+            .unwrap()
+            .write_all(marker.as_bytes())
+            .unwrap();
+        exporter.state_mut().files.clear();
+        let filename = config.filename(&config.chatrooms[&chat_id]);
+        read_to_string(config.options.export_path.join(filename)).unwrap()
+    }
+
+    #[test]
+    fn can_open_transcript_chat_with_notice_txt() {
+        let mut config = Config::fake_app(Options::fake_options(ExportType::Txt));
+        add_transcript_chat(
+            &mut config,
+            1,
+            "tsharing:6A1C2F0B-7D1E-4F7A-9C3B-2E5D8A4B1C90",
+        );
+
+        let mut exporter = TXT::new(&config).unwrap();
+        let contents = chat_file_with(&mut exporter, &config, 1, "first message\n");
+
+        assert_eq!(
+            contents,
+            "Sample Contact has contacted emergency services via satellite and cannot receive calls or text messages at this time. You're receiving this transcript because Sample Contact has listed you as an emergency contact.\n\nThere may be delays due to satellite connection.\n\nfirst message\n"
+        );
+    }
+
+    #[test]
+    fn can_open_transcript_chat_with_notice_html() {
+        let mut config = Config::fake_app(Options::fake_options(ExportType::Html));
+        add_transcript_chat(
+            &mut config,
+            1,
+            "tsharing:6A1C2F0B-7D1E-4F7A-9C3B-2E5D8A4B1C90",
+        );
+
+        let mut exporter = HTML::new(&config).unwrap();
+        let contents = chat_file_with(&mut exporter, &config, 1, "<p>first</p>");
+
+        let notice = "<div class=\"announcement transcript_notice\">\n    <p>Sample Contact has contacted emergency services via satellite and cannot receive calls or text messages at this time. You&apos;re receiving this transcript because Sample Contact has listed you as an emergency contact.</p>\n    <p>There may be delays due to satellite connection.</p>\n</div>\n<p>first</p>";
+        assert!(contents.ends_with(notice), "{contents}");
+        assert_eq!(contents.matches("transcript_notice").count(), 1);
+    }
+
+    #[test]
+    fn cannot_open_other_chat_with_notice() {
+        let mut config = Config::fake_app(Options::fake_options(ExportType::Txt));
+        add_transcript_chat(&mut config, 1, "+15558675309");
+
+        let mut exporter = TXT::new(&config).unwrap();
+        let contents = chat_file_with(&mut exporter, &config, 1, "first message\n");
+
+        assert_eq!(contents, "first message\n");
     }
 }

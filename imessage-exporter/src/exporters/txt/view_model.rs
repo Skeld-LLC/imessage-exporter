@@ -232,6 +232,8 @@ pub(super) struct AnnouncementVM<'a> {
 pub(super) struct MessageVM<'a> {
     pub timestamp: String,
     pub sender: &'a str,
+    /// Who a message in a shared emergency transcript was sent to.
+    pub transcript_label: Option<String>,
     pub is_deleted: bool,
     pub subject: Option<&'a str>,
     /// Static FaceTime or SharePlay marker.

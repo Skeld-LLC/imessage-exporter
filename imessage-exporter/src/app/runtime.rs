@@ -719,6 +719,27 @@ impl Config {
         UNKNOWN
     }
 
+    /// Name the person who shared an emergency transcript in a transcript
+    /// sharing chat: the first chat participant with a resolved name, then
+    /// the sender of `message`.
+    pub fn transcript_sharer<'a>(&'a self, chatroom: &Chat, message: &'a Message) -> &'a str {
+        self.chatroom_participants
+            .get(&chatroom.rowid)
+            .into_iter()
+            .flatten()
+            .find_map(|handle_id| self.resolve_participant(*handle_id))
+            .map_or_else(
+                || {
+                    self.who(
+                        message.handle_id,
+                        message.is_from_me(),
+                        &message.destination_caller_id,
+                    )
+                },
+                Name::get_display_name,
+            )
+    }
+
     /// Resolve a participant name from a handle ID.
     pub(crate) fn resolve_participant(&self, handle_id: i32) -> Option<&Name> {
         if let Some(internal_id) = self.real_participants.get(&handle_id) {
@@ -793,6 +814,7 @@ impl Config {
             edited_parts: None,
             is_unattributed: false,
             conversation_av_mode: None,
+            transcript_sharing_target: None,
         }
     }
 

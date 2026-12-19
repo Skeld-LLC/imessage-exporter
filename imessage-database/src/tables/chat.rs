@@ -176,7 +176,21 @@ impl Chat {
     }
 }
 
+/// Prefix of the `chat_identifier` of a transcript sharing chat.
+const TRANSCRIPT_SHARING_PREFIX: &str = "tsharing:";
+
 impl Chat {
+    /// `true` when the chat holds a shared emergency transcript.
+    ///
+    /// When someone contacts emergency services via satellite, Messages can
+    /// share that conversation with their emergency contacts in a chat whose
+    /// `chat_identifier` starts with `tsharing:`. Messages in it carry a
+    /// [`TranscriptSharingTarget`](crate::tables::messages::models::TranscriptSharingTarget).
+    #[must_use]
+    pub fn is_transcript_sharing(&self) -> bool {
+        self.chat_identifier.starts_with(TRANSCRIPT_SHARING_PREFIX)
+    }
+
     /// Return the display name, falling back to the chat identifier.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -343,6 +357,23 @@ mod test_from_row {
         assert_eq!(chats[2].filter_status(), None);
         assert_eq!(chats[2].is_blackholed, None);
         assert_eq!(chats[2].is_pending_review, None);
+    }
+
+    #[test]
+    fn detects_transcript_sharing_chats() {
+        let db = chat_db(false);
+        db.execute_batch(
+            "INSERT INTO chat (ROWID, chat_identifier) VALUES
+                (1, 'tsharing:6A1C2F0B-7D1E-4F7A-9C3B-2E5D8A4B1C90'),
+                (2, '+15558675309'),
+                (3, 'chat123tsharing:');",
+        )
+        .unwrap();
+
+        let chats = all_chats(&db);
+        assert!(chats[0].is_transcript_sharing());
+        assert!(!chats[1].is_transcript_sharing());
+        assert!(!chats[2].is_transcript_sharing());
     }
 
     #[test]

@@ -1,4 +1,8 @@
-use std::{convert::identity, fs::File, io::BufWriter};
+use std::{
+    convert::identity,
+    fs::File,
+    io::{BufWriter, Write},
+};
 
 use crate::{
     app::{error::RuntimeError, runtime::Config},
@@ -16,6 +20,7 @@ use crate::{
             reply::{build_replies, build_tapbacks},
             tapback::resolve_tapback,
             time::{format_timestamp, message_time},
+            transcript::{transcript_label, transcript_notice},
         },
     },
 };
@@ -79,6 +84,17 @@ impl<'a> MessageWriter<'a> for TXT<'a> {
     }
 
     fn write_file_header(_file: &mut BufWriter<File>) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn write_transcript_notice(
+        file: &mut BufWriter<File>,
+        sharer: &str,
+    ) -> Result<(), RuntimeError> {
+        for paragraph in transcript_notice(sharer) {
+            file.write_all(paragraph.as_bytes())?;
+            file.write_all(b"\n\n")?;
+        }
         Ok(())
     }
 
@@ -309,13 +325,17 @@ impl<'a> MessageFormatter<'a> for TXT<'a> {
             });
         }
 
+        let sender = self.config.who(
+            message.handle_id,
+            message.is_from_me(),
+            &message.destination_caller_id,
+        );
         let vm = MessageVM {
             timestamp: self.get_time(message),
-            sender: self.config.who(
-                message.handle_id,
-                message.is_from_me(),
-                &message.destination_caller_id,
-            ),
+            sender,
+            transcript_label: message
+                .transcript_sharing_target
+                .and_then(|target| transcript_label(target, sender)),
             is_deleted: message.is_deleted(),
             subject: message.subject.as_deref(),
             shareplay: message

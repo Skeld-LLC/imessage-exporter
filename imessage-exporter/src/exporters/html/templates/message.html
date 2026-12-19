@@ -13,7 +13,8 @@
             <span class="reply_anchor"><a title="View in thread" href="#{{ guid }}">⇱</a></span>
             {% endmatch %}
             {% endif %}
-            <span class="sender">{{ sender }}</span>
+            <span class="sender">{{ sender }}</span>{% if let Some(transcript_label) = transcript_label %}
+            <span class="transcript_label">{{ transcript_label }}</span>{% endif %}
         </p>
         {% if is_deleted %}
         <span class="deleted">This message was deleted from the conversation!</span>

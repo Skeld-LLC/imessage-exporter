@@ -16,7 +16,10 @@ use imessage_database::{
     tables::{
         messages::{
             Message,
-            models::{AttachmentMeta, AttributedRange, BubbleComponent, ConversationAVMode},
+            models::{
+                AttachmentMeta, AttributedRange, BubbleComponent, ConversationAVMode,
+                TranscriptSharingTarget,
+            },
         },
         table::FITNESS_RECEIVER,
     },
@@ -1376,4 +1379,31 @@ fn can_format_html_translated_message() {
     let expected = "<div class=\"message\">\n    <div class=\"received\">\n        <p>\n            <span class=\"timestamp\">\n                <a title=\"Reveal in Messages app\" href=\"sms://open?message-guid=56FE94B9-2345-4A3C-A57F-949BDDDDF9FF\">Dec 31, 2000  5:00:00 PM</a>\n                \n            </span>\n            \n            <span class=\"sender\">Unknown</span>\n        </p>\n        \n        \n        \n        \n        \n        <hr>\n<div class=\"message_part\">\n    <span class=\"bubble\">Oh, il a traduit ce que j&apos;ai envoyé !</span>\n    <div class=\"translated\"><span class=\"bubble\">Oh it translated what I sent!</span></div>\n    </div>\n\n        \n        \n    </div>\n</div>\n";
 
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn can_format_html_transcript_label() {
+    let mut config = config(ExportType::Html);
+    with_contact(&mut config, 999999, "Sample <Contact>");
+    let exporter = HTML::new(&config).unwrap();
+
+    let mut message = received("Need help", 999999);
+    message.transcript_sharing_target = Some(TranscriptSharingTarget::EmergencyServices);
+
+    let actual = render(&exporter, &message);
+    let expected = "<span class=\"sender\">Sample &lt;Contact&gt;</span>\n            <span class=\"transcript_label\">Sample &lt;Contact&gt; to: Emergency Services</span>\n        </p>";
+
+    assert!(actual.contains(expected), "{actual}");
+}
+
+#[test]
+fn can_format_html_without_transcript_label() {
+    let mut config = config(ExportType::Html);
+    with_contact(&mut config, 999999, "Sample Contact");
+    let exporter = HTML::new(&config).unwrap();
+
+    let mut message = received("Need help", 999999);
+    message.transcript_sharing_target = Some(TranscriptSharingTarget::Unknown(9));
+
+    assert!(!render(&exporter, &message).contains("transcript_label"));
 }
