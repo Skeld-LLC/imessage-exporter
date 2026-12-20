@@ -185,6 +185,7 @@ use std::{
 
 use chrono::{DateTime, TimeZone, Utc};
 use crabstep::TypedStreamDeserializer;
+use memchr::memmem;
 use plist::Value;
 use rusqlite::{CachedStatement, Connection, Params, Result, Statement};
 
@@ -528,23 +529,28 @@ fn read_transcript_sharing_target(summary: &Value) -> Option<TranscriptSharingTa
     TranscriptSharingTarget::from_code(summary.as_dictionary()?.get("tsmt")?.as_unsigned_integer())
 }
 
-/// `true` when binary plist bytes may hold `key` as a dictionary key.
+/// `true` when plist bytes may hold `key` as a dictionary key.
 ///
 /// A binary plist stores an ASCII string shorter than 15 bytes as the marker
 /// `0x50 | len` followed by its bytes. Summary keys are that short, so this
-/// scans for the encoded key instead of decoding the plist for every row. A
-/// false positive costs one plist decode.
-fn may_hold_bplist_key(summary: &[u8], key: &[u8]) -> bool {
-    let Some(marker) = u8::try_from(key.len())
-        .ok()
-        .filter(|len| *len < 0x0F)
-        .map(|len| 0x50 | len)
-    else {
-        return false;
-    };
-    summary
-        .windows(key.len() + 1)
-        .any(|window| window[0] == marker && &window[1..] == key)
+/// searches for the encoded key instead of decoding the plist for every row.
+/// The summary is parsed with [`Value::from_reader`], which also reads XML,
+/// so the XML form of the key is checked too. A false positive costs one
+/// plist decode.
+fn may_hold_plist_key(summary: &[u8], key: &[u8]) -> bool {
+    if summary.starts_with(b"bplist") {
+        let Some(marker) = u8::try_from(key.len())
+            .ok()
+            .filter(|len| *len < 0x0F)
+            .map(|len| 0x50 | len)
+        else {
+            return false;
+        };
+        let encoded = [&[marker], key].concat();
+        return memmem::find(summary, &encoded).is_some();
+    }
+    let xml_key = [b"<key>", key, b"</key>"].concat();
+    memmem::find(summary, &xml_key).is_some()
 }
 
 /// `true` for `true` or a nonzero integer under `uat` in `message_summary_info`.
@@ -583,7 +589,7 @@ impl Message {
         let is_shareplay = self.is_shareplay();
         let is_edited = self.is_edited();
         let may_be_shared_transcript =
-            message_summary_info.is_some_and(|bytes| may_hold_bplist_key(bytes, b"tsmt"));
+            message_summary_info.is_some_and(|bytes| may_hold_plist_key(bytes, b"tsmt"));
         let summary = (is_group_event || is_shareplay || is_edited || may_be_shared_transcript)
             .then_some(message_summary_info)
             .flatten()

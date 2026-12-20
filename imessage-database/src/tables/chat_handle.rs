@@ -303,7 +303,10 @@ ORDER BY chat;
         }
 
         // Merge chats that share the same participant set, iterating in
-        // sorted order so union-by-rank picks deterministic representatives
+        // sorted order so union-by-rank picks deterministic representatives.
+        // A transcript sharing chat keeps its own conversation: it shares the
+        // participants of the sharer's ordinary chat, but its export opens
+        // with a notice that only belongs to the shared transcript.
         let mut keyed: Vec<(i32, BTreeSet<Participant>, Option<&str>)> = duplicated_data
             .iter()
             .map(|(chat_id, participants)| {
@@ -324,7 +327,12 @@ ORDER BY chat;
         // rows to the lowest-ID named row with the same participants.
         let mut first_named: HashMap<(&BTreeSet<Participant>, &str), i32> = HashMap::new();
         let mut anchor: HashMap<&BTreeSet<Participant>, i32> = HashMap::new();
+        let transcript =
+            |chat_id: &i32| chats.get(chat_id).is_some_and(Chat::is_transcript_sharing);
         for (chat_id, key, name) in &keyed {
+            if transcript(chat_id) {
+                continue;
+            }
             let Some(name) = name else { continue };
             match first_named.get(&(key, *name)) {
                 Some(first_chat) => uf.union(*chat_id, *first_chat),
@@ -362,7 +370,7 @@ ORDER BY chat;
             .map(|chat_id| uf.find(chat_id))
             .collect();
         for (chat_id, key, name) in &keyed {
-            if name.is_some() {
+            if name.is_some() || transcript(chat_id) {
                 continue;
             }
             let row_named = named_roots.contains(&uf.find(*chat_id));
@@ -898,6 +906,22 @@ mod tests {
     }
 
     // MARK: Display names
+    #[test]
+    fn transcript_sharing_chat_keeps_its_own_conversation() {
+        // The sharer's ordinary 1:1 chat and the shared transcript have the
+        // same participant
+        let input = HashMap::from([(10, BTreeSet::from([1])), (20, BTreeSet::from([1]))]);
+        let mut transcript = chat(20, None);
+        transcript.chat_identifier = "tsharing:6A1C2F0B-7D1E-4F7A-9C3B-2E5D8A4B1C90".to_string();
+        let chats: HashMap<i32, crate::tables::chat::Chat> =
+            HashMap::from([(10, chat(10, None)), (20, transcript)]);
+
+        let output = ChatToHandle::dedupe(&input, &HashMap::new(), &HashMap::new(), &chats);
+
+        assert!(output.contains_key(&20));
+        assert_ne!(output.get(&10), output.get(&20));
+    }
+
     #[test]
     fn same_people_with_different_names_are_different_groups() {
         let input = HashMap::from([(10, BTreeSet::from([1, 2])), (20, BTreeSet::from([1, 2]))]);

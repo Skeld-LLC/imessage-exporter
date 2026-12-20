@@ -173,7 +173,19 @@ impl Config {
             // Fallback if there is no name set
             None => {
                 if let Some(participants) = self.chatroom_participants.get(&chatroom.rowid) {
-                    self.filename_from_participants(participants)
+                    let name = self.filename_from_participants(participants);
+                    if chatroom.is_transcript_sharing() {
+                        // The sharer's ordinary chat has the same participants;
+                        // keep the shared transcript in its own file
+                        format!(
+                            "{name} - Emergency SOS - {}",
+                            self.real_chatrooms
+                                .get(&chatroom.rowid)
+                                .unwrap_or(&chatroom.rowid)
+                        )
+                    } else {
+                        name
+                    }
                 } else {
                     eprintln!(
                         "Found error: message chat ID {} has no members!",
