@@ -185,6 +185,7 @@ use std::{
 
 use chrono::{DateTime, TimeZone, Utc};
 use crabstep::TypedStreamDeserializer;
+use memchr::memmem;
 use plist::Value;
 use rusqlite::{CachedStatement, Connection, Params, Result, Statement};
 
@@ -521,9 +522,10 @@ fn read_av_mode(summary: &Value) -> Option<ConversationAVMode> {
 ///
 /// A binary plist stores an ASCII string shorter than 15 bytes as the marker
 /// `0x50 | len` followed by its bytes. Summary keys are that short, so this
-/// scans for the encoded key instead of decoding the plist for every row. The
-/// summary is parsed with [`Value::from_reader`], which also reads XML, so the
-/// XML form of the key is checked too. A false positive costs one plist decode.
+/// searches for the encoded key instead of decoding the plist for every row.
+/// The summary is parsed with [`Value::from_reader`], which also reads XML,
+/// so the XML form of the key is checked too. A false positive costs one
+/// plist decode.
 fn may_hold_plist_key(summary: &[u8], key: &[u8]) -> bool {
     if summary.starts_with(b"bplist") {
         let Some(marker) = u8::try_from(key.len())
@@ -533,14 +535,11 @@ fn may_hold_plist_key(summary: &[u8], key: &[u8]) -> bool {
         else {
             return false;
         };
-        return summary
-            .windows(key.len() + 1)
-            .any(|window| window[0] == marker && &window[1..] == key);
+        let encoded = [&[marker], key].concat();
+        return memmem::find(summary, &encoded).is_some();
     }
     let xml_key = [b"<key>", key, b"</key>"].concat();
-    summary
-        .windows(xml_key.len())
-        .any(|window| window == xml_key.as_slice())
+    memmem::find(summary, &xml_key).is_some()
 }
 
 /// `true` for `true` or a nonzero integer under `uat` in `message_summary_info`.
