@@ -2,7 +2,7 @@
  CLI option parsing and validation.
 */
 
-use std::{env::home_dir, path::PathBuf};
+use std::{collections::BTreeSet, env::home_dir, path::PathBuf};
 
 use clap::{Arg, ArgAction, ArgMatches, Command, crate_version};
 
@@ -49,6 +49,7 @@ pub const OPTION_CUSTOM_CONTACTS_DB_PATH: &str = "contacts-path";
 pub const OPTION_NO_PROGRESS: &str = "no-progress";
 pub const OPTION_USE_MESSAGE_TIMES: &str = "use-message-times";
 pub const OPTION_NO_READ_RECEIPTS: &str = "no-read-receipts";
+pub const OPTION_CHAT_ID: &str = "chat-id";
 
 // Other CLI Text
 pub const SUPPORTED_FILE_TYPES: &str = "txt, html";
@@ -91,6 +92,8 @@ pub struct Options {
     pub ignore_disk_space: bool,
     /// Participant-name filter for conversations.
     pub conversation_filter: Option<String>,
+    /// Chat row IDs whose conversations to export.
+    pub chat_ids: Option<BTreeSet<i32>>,
     /// Password for encrypted backups.
     pub cleartext_password: Option<String>,
     /// Custom contacts database path.
@@ -121,6 +124,7 @@ impl std::fmt::Debug for Options {
             .field("platform", &self.platform)
             .field("ignore_disk_space", &self.ignore_disk_space)
             .field("conversation_filter", &self.conversation_filter)
+            .field("chat_ids", &self.chat_ids)
             // Don't print the actual password if it's set
             .field(
                 "cleartext_password",
@@ -156,6 +160,7 @@ impl Options {
         let show_progress = !args.get_flag(OPTION_NO_PROGRESS);
         let use_message_times = args.get_flag(OPTION_USE_MESSAGE_TIMES);
         let show_read_receipts = !args.get_flag(OPTION_NO_READ_RECEIPTS);
+        let chat_id_list: Option<&String> = args.get_one(OPTION_CHAT_ID);
 
         // Build the export type
         let export_type: Option<ExportType> = match export_file_type {
@@ -181,6 +186,7 @@ impl Options {
                 (!show_progress, OPTION_NO_PROGRESS),
                 (use_message_times, OPTION_USE_MESSAGE_TIMES),
                 (!show_read_receipts, OPTION_NO_READ_RECEIPTS),
+                (chat_id_list.is_some(), OPTION_CHAT_ID),
             ];
             for (set, opt) in format_deps {
                 if set {
@@ -212,6 +218,7 @@ impl Options {
             (!show_progress, OPTION_NO_PROGRESS),
             (use_message_times, OPTION_USE_MESSAGE_TIMES),
             (!show_read_receipts, OPTION_NO_READ_RECEIPTS),
+            (chat_id_list.is_some(), OPTION_CHAT_ID),
         ];
         for (set, opt) in diag_conflicts {
             if diagnostic && set {
@@ -227,6 +234,16 @@ impl Options {
                 "--{OPTION_CUSTOM_NAME} is enabled; --{OPTION_USE_CALLER_ID} is disallowed"
             )));
         }
+
+        // Prevent conversation_filter vs. chat_id collision
+        if conversation_filter.is_some() && chat_id_list.is_some() {
+            return Err(RuntimeError::InvalidOptions(format!(
+                "--{OPTION_CONVERSATION_FILTER} is enabled; --{OPTION_CHAT_ID} is disallowed"
+            )));
+        }
+
+        // Parse the selected chat IDs
+        let chat_ids = chat_id_list.map(|list| parse_chat_ids(list)).transpose()?;
 
         // Choose the zone before setting date filters to use midnight in the
         // same zone for filtering and rendering.
@@ -344,6 +361,7 @@ impl Options {
             platform,
             ignore_disk_space,
             conversation_filter: conversation_filter.cloned(),
+            chat_ids,
             cleartext_password: cleartext_password.cloned(),
             contacts_path: contacts_path.cloned().map(PathBuf::from),
             show_progress,
@@ -359,6 +377,23 @@ impl Options {
             Platform::macOS => self.db_path.clone(),
         }
     }
+}
+
+/// Parse a comma-separated list of chat row IDs, such as `1,42`.
+///
+/// Whitespace around each ID is ignored. Every entry must be an integer.
+fn parse_chat_ids(list: &str) -> Result<BTreeSet<i32>, RuntimeError> {
+    let mut chat_ids = BTreeSet::new();
+    for entry in list.split(',') {
+        let entry = entry.trim();
+        let chat_id = entry.parse::<i32>().map_err(|_| {
+            RuntimeError::InvalidOptions(format!(
+                "`{entry}` is not a valid chat ID for --{OPTION_CHAT_ID}! Chat IDs are whole numbers, separated by commas"
+            ))
+        })?;
+        chat_ids.insert(chat_id);
+    }
+    Ok(chat_ids)
 }
 
 /// Return the default export directory: `imessage_export` under the home directory.
@@ -574,6 +609,13 @@ fn get_command() -> Command {
                 .action(ArgAction::SetTrue)
                 .display_order(18),
         )
+        .arg(
+            Arg::new(OPTION_CHAT_ID)
+                .long(OPTION_CHAT_ID)
+                .help(format!("Export only the conversations that contain these chat IDs\nTo provide multiple chat IDs, use a comma-separated string\nA chat ID is the `ROWID` of a row in the `chat` table\nChats merged into one conversation are exported together\nConflicts with --{OPTION_CONVERSATION_FILTER}\nExample: `--chat-id 4,17`\n"))
+                .display_order(19)
+                .value_name("ids"),
+        )
 }
 
 #[cfg(test)]
@@ -604,6 +646,7 @@ impl Options {
             platform: Platform::macOS,
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             // The harness leaves stderr as a TTY, so a true default draws `\r`
@@ -622,6 +665,8 @@ pub fn from_command_line() -> ArgMatches {
 
 #[cfg(test)]
 mod arg_tests {
+    use std::collections::BTreeSet;
+
     use imessage_database::util::{
         dirs::default_db_path, platform::Platform, query_context::QueryContext,
     };
@@ -658,6 +703,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -737,6 +783,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -771,6 +818,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -880,6 +928,7 @@ mod arg_tests {
             platform: Platform::iOS,
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -922,6 +971,7 @@ mod arg_tests {
             platform: Platform::iOS,
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: Some("password".to_string()),
             contacts_path: None,
             show_progress: true,
@@ -978,6 +1028,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -1012,6 +1063,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -1047,6 +1099,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: false,
             conversation_filter: Some(String::from("steve@apple.com")),
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -1081,6 +1134,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -1115,6 +1169,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: false,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -1188,6 +1243,7 @@ mod arg_tests {
             platform: Platform::default(),
             ignore_disk_space: true,
             conversation_filter: None,
+            chat_ids: None,
             cleartext_password: None,
             contacts_path: None,
             show_progress: true,
@@ -1301,6 +1357,84 @@ mod arg_tests {
         let args =
             get_command().get_matches_from(["imessage-exporter", "-d", "--no-read-receipts"]);
         assert!(Options::from_args(&args).is_err());
+    }
+
+    #[test]
+    fn can_build_option_chat_id_single() {
+        let args =
+            get_command().get_matches_from(["imessage-exporter", "-f", "txt", "--chat-id", "7"]);
+        let actual = Options::from_args(&args).unwrap();
+        assert_eq!(actual.chat_ids, Some(BTreeSet::from([7])));
+    }
+
+    #[test]
+    fn can_build_option_chat_id_list() {
+        let args = get_command().get_matches_from([
+            "imessage-exporter",
+            "-f",
+            "html",
+            "--chat-id",
+            "17, 4,17",
+        ]);
+        let actual = Options::from_args(&args).unwrap();
+        assert_eq!(actual.chat_ids, Some(BTreeSet::from([4, 17])));
+    }
+
+    #[test]
+    fn cant_build_option_chat_id_not_a_number() {
+        let args = get_command().get_matches_from([
+            "imessage-exporter",
+            "-f",
+            "txt",
+            "--chat-id",
+            "4,abc",
+        ]);
+        let error = Options::from_args(&args).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid options!\n`abc` is not a valid chat ID for --chat-id! Chat IDs are whole numbers, separated by commas"
+        );
+    }
+
+    #[test]
+    fn cant_build_option_chat_id_empty_entry() {
+        let args =
+            get_command().get_matches_from(["imessage-exporter", "-f", "txt", "--chat-id", "4,,5"]);
+        assert!(Options::from_args(&args).is_err());
+    }
+
+    #[test]
+    fn cant_build_option_chat_id_no_export_type() {
+        let args = get_command().get_matches_from(["imessage-exporter", "--chat-id", "4"]);
+        let error = Options::from_args(&args).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid options!\nOption --chat-id is enabled, which requires --format"
+        );
+    }
+
+    #[test]
+    fn cant_build_option_diagnostic_flag_with_chat_id() {
+        let args = get_command().get_matches_from(["imessage-exporter", "-d", "--chat-id", "4"]);
+        assert!(Options::from_args(&args).is_err());
+    }
+
+    #[test]
+    fn cant_build_option_chat_id_and_conversation_filter() {
+        let args = get_command().get_matches_from([
+            "imessage-exporter",
+            "-f",
+            "txt",
+            "--chat-id",
+            "4",
+            "-t",
+            "steve@apple.com",
+        ]);
+        let error = Options::from_args(&args).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid options!\n--conversation-filter is enabled; --chat-id is disallowed"
+        );
     }
 }
 

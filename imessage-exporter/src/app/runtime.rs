@@ -374,6 +374,56 @@ impl Config {
         }
     }
 
+    /// Resolve `--chat-id` into the chat row IDs to export.
+    ///
+    /// Selects every chat row that dedupes to the same conversation as a
+    /// requested ID, so the conversation's file is complete.
+    pub(crate) fn resolve_selected_chats(&mut self) -> Result<(), RuntimeError> {
+        let Some(requested) = &self.options.chat_ids else {
+            return Ok(());
+        };
+
+        // `real_chatrooms` values are deduplicated conversation labels, not chat
+        // row IDs. A chat missing from that map (no participants and no
+        // `chat_lookup` link) merges with nothing, so it stands alone; never
+        // compare its row ID against the labels.
+        let mut conversations: BTreeSet<i32> = BTreeSet::new();
+        let mut standalone = 0;
+        for chat_id in requested {
+            if !self.chatrooms.contains_key(chat_id) {
+                return Err(RuntimeError::InvalidOptions(format!(
+                    "Chat ID {chat_id} does not exist in the chat table!"
+                )));
+            }
+            match self.real_chatrooms.get(chat_id) {
+                Some(real_id) => {
+                    conversations.insert(*real_id);
+                }
+                None => standalone += 1,
+            }
+        }
+
+        // Include every row of each selected conversation, not only the requested rows.
+        let mut selected: BTreeSet<i32> = requested.clone();
+        selected.extend(
+            self.real_chatrooms
+                .iter()
+                .filter(|(_, real_id)| conversations.contains(real_id))
+                .map(|(chat_id, _)| *chat_id),
+        );
+
+        let conversation_count = conversations.len() + standalone;
+        eprintln!(
+            "Exporting {} conversation{} from {} chat{}...",
+            conversation_count,
+            if conversation_count == 1 { "" } else { "s" },
+            selected.len(),
+            if selected.len() == 1 { "" } else { "s" },
+        );
+        self.options.query_context.set_selected_chat_ids(selected);
+        Ok(())
+    }
+
     /// Log the number of handles and chats selected by the participant filter.
     fn log_filtered_handles_and_chats(&self) {
         if let (Some(selected_handle_ids), Some(selected_chat_ids)) = (
@@ -1602,11 +1652,14 @@ mod directory_tests {
 
 #[cfg(test)]
 mod chat_filter_tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap};
 
     use crate::{
         Config, Options,
-        app::{contacts::Name, error::RuntimeError, export_type::ExportType},
+        app::{
+            contacts::Name, error::RuntimeError, export_type::ExportType,
+            runtime::filename_tests::fake_chat,
+        },
     };
 
     #[test]
@@ -1747,6 +1800,92 @@ mod chat_filter_tests {
             app.options.query_context.selected_chat_ids,
             Some(BTreeSet::from([1, 2]))
         );
+    }
+
+    /// Build an app with chats 1-5, where rows 2 and 4 merge into one
+    /// conversation. Like `ChatToHandle::dedupe`, the map values are labels
+    /// counted from 0, not chat row IDs.
+    fn app_with_merged_chats(chat_ids: &[i32]) -> Config {
+        let mut options = Options::fake_options(ExportType::Html);
+        options.chat_ids = Some(chat_ids.iter().copied().collect());
+
+        let mut app = Config::fake_app(options);
+        for rowid in 1..=5 {
+            let mut chat = fake_chat();
+            chat.rowid = rowid;
+            app.chatrooms.insert(rowid, chat);
+        }
+        app.real_chatrooms = HashMap::from([(1, 0), (2, 1), (3, 2), (4, 1), (5, 3)]);
+        app
+    }
+
+    #[test]
+    fn chat_id_without_dedupe_label_selects_only_that_chat() {
+        // Chat 3 has no participants and no `chat_lookup` link, so dedupe
+        // leaves it out. Its row ID equals the label of chats 2 and 4, which
+        // must not be pulled in.
+        let mut app = app_with_merged_chats(&[3]);
+        app.real_chatrooms = HashMap::from([(1, 0), (2, 3), (4, 3), (5, 1)]);
+        app.resolve_selected_chats().unwrap();
+
+        assert_eq!(
+            app.options.query_context.selected_chat_ids,
+            Some(BTreeSet::from([3]))
+        );
+    }
+
+    #[test]
+    fn chat_id_selects_only_that_chat() {
+        let mut app = app_with_merged_chats(&[3]);
+        app.resolve_selected_chats().unwrap();
+
+        assert_eq!(
+            app.options.query_context.selected_chat_ids,
+            Some(BTreeSet::from([3]))
+        );
+        assert_eq!(app.options.query_context.selected_handle_ids, None);
+    }
+
+    #[test]
+    fn chat_id_selects_every_row_of_a_merged_conversation() {
+        let mut app = app_with_merged_chats(&[4]);
+        app.resolve_selected_chats().unwrap();
+
+        assert_eq!(
+            app.options.query_context.selected_chat_ids,
+            Some(BTreeSet::from([2, 4]))
+        );
+    }
+
+    #[test]
+    fn chat_id_selects_several_conversations() {
+        let mut app = app_with_merged_chats(&[1, 2]);
+        app.resolve_selected_chats().unwrap();
+
+        assert_eq!(
+            app.options.query_context.selected_chat_ids,
+            Some(BTreeSet::from([1, 2, 4]))
+        );
+    }
+
+    #[test]
+    fn unknown_chat_id_errors() {
+        let mut app = app_with_merged_chats(&[3, 99]);
+        let error = app.resolve_selected_chats().unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Invalid options!\nChat ID 99 does not exist in the chat table!"
+        );
+        assert_eq!(app.options.query_context.selected_chat_ids, None);
+    }
+
+    #[test]
+    fn no_chat_id_leaves_the_query_unfiltered() {
+        let mut app = Config::fake_app(Options::fake_options(ExportType::Html));
+        app.resolve_selected_chats().unwrap();
+
+        assert_eq!(app.options.query_context.selected_chat_ids, None);
     }
 
     #[test]

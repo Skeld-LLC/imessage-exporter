@@ -142,6 +142,14 @@ The [releases page](https://github.com/ReagentX/imessage-exporter/releases) prov
         For received messages: time from receipt to reading on this device
         For sent messages: time from sending to delivery
 
+--chat-id <ids>
+        Export only the conversations that contain these chat IDs
+        To provide multiple chat IDs, use a comma-separated string
+        A chat ID is the `ROWID` of a row in the `chat` table
+        Chats merged into one conversation are exported together
+        Conflicts with --conversation-filter
+        Example: `--chat-id 4,17`
+
 -h, --help
         Print help
 -V, --version
@@ -208,6 +216,12 @@ Export messages from participants matching a specific country and area code as `
 
 ```zsh
 imessage-exporter -f html -t "+1555"
+```
+
+Export one conversation, by its chat ID, as `txt` without attachments from the default iMessage Database location to your home directory:
+
+```zsh
+imessage-exporter -f txt --chat-id 42
 ```
 
 Export messages from participants using email addresses but not phone numbers as `html` without attachments from the default iMessage Database location to your home directory:
