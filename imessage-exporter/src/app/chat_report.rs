@@ -20,7 +20,7 @@ use imessage_database::{
     chrono::{DateTime, SecondsFormat, TimeZone, Utc},
     error::table::TableError,
     rusqlite::Connection,
-    tables::{capabilities::Capabilities, chat::Chat, chat_handle::ChatToHandle, handle::Handle},
+    tables::{chat::Chat, handle::Handle, messages::Message},
     util::{dates::to_utc, query_context::QueryContext},
 };
 
@@ -103,6 +103,66 @@ pub struct Conversations<'a> {
     pub participants_by_chat: &'a HashMap<i32, BTreeSet<i32>>,
 }
 
+/// Message count and latest message date for one conversation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationActivity {
+    /// Number of messages the exporter writes for the conversation.
+    pub message_count: i64,
+    /// Latest `message.date` among them, if any.
+    pub last_message: Option<i64>,
+}
+
+/// Count messages per conversation the way [`run_export`] writes them.
+///
+/// `messages` must come from [`Message::stream_rows`], in its order. A message
+/// joined to several chats comes back once per chat; like the export, only
+/// its first row counts (issue #135). Tapbacks, poll votes and poll updates
+/// are not counted, as the export renders them inside the message they react
+/// to. `conversation` maps a message to its conversation ID, as
+/// [`Config::conversation`] does; messages without one are skipped, as the
+/// export writes them to the orphaned file.
+///
+/// [`run_export`]: crate::exporters::shared::driver::run_export
+pub fn tally<I>(
+    messages: I,
+    conversation: impl Fn(&Message) -> Option<i32>,
+) -> Result<HashMap<i32, ConversationActivity>, TableError>
+where
+    I: IntoIterator<Item = Result<Message, TableError>>,
+{
+    let mut activity: HashMap<i32, ConversationActivity> = HashMap::new();
+    let mut last_row = None;
+    for message in messages {
+        let message = message?;
+        if last_row == Some(message.rowid) {
+            continue;
+        }
+        last_row = Some(message.rowid);
+
+        // The same tests, in the same order, as the export driver
+        let rendered_in_parent =
+            message.is_tapback() || message.is_poll_vote() || message.is_poll_update();
+        if !message.is_edited() && rendered_in_parent {
+            continue;
+        }
+        if !message.is_announcement() && rendered_in_parent {
+            continue;
+        }
+
+        let Some(id) = conversation(&message) else {
+            continue;
+        };
+        let entry = activity.entry(id).or_default();
+        entry.message_count += 1;
+        entry.last_message = Some(
+            entry
+                .last_message
+                .map_or(message.date, |last| last.max(message.date)),
+        );
+    }
+    Ok(activity)
+}
+
 /// One row of the report: one conversation as the exporter writes it.
 #[derive(PartialEq, Eq, Debug)]
 pub struct ChatSummary {
@@ -128,15 +188,10 @@ pub struct ChatSummary {
 /// last message date, then by lowest chat row ID.
 pub fn build_summaries(
     db: &Connection,
-    capabilities: &Capabilities,
     conversations: &Conversations,
+    activity: &HashMap<i32, ConversationActivity>,
 ) -> Result<Vec<ChatSummary>, TableError> {
     let handles = Handle::ids_by_rowid(Handle::load(db)?);
-    let activity = ChatToHandle::get_conversation_activity(
-        db,
-        capabilities,
-        conversations.deduplicated_chats,
-    )?;
 
     let mut members: HashMap<i32, Vec<i32>> = HashMap::new();
     for (chat_id, conversation) in conversations.deduplicated_chats {
@@ -335,11 +390,17 @@ pub fn run(config: &Config, report: &ChatReport) -> Result<(), RuntimeError> {
         representatives: &config.chat_representatives,
         participants_by_chat: &config.chatroom_participants,
     };
-    let mut summaries = build_summaries(
+    // Every message, unfiltered, in the export's own order
+    let context = QueryContext::default();
+    let mut statement = Message::stream_rows(
         config.data_source.db(),
         &config.data_source.capabilities,
-        &conversations,
+        &context,
     )?;
+    let activity = tally(Message::rows(&mut statement, [])?, |message| {
+        config.conversation(message).map(|(_, id)| *id)
+    })?;
+    let mut summaries = build_summaries(config.data_source.db(), &conversations, &activity)?;
     let zone = &config.options.timezone;
     if let Some(cutoff) = &report.last_message_before {
         summaries = filter_before(summaries, cutoff);
@@ -375,14 +436,36 @@ mod tests {
     use imessage_database::{
         chrono::{FixedOffset, TimeZone, Utc},
         rusqlite::Connection,
-        tables::{capabilities::Capabilities, chat::Chat, chat_handle::ChatToHandle},
+        tables::{chat::Chat, chat_handle::ChatToHandle, messages::Message},
     };
 
     use super::{
         ChatSummary, Conversations, ReportFormat, build_summaries, csv_field, filter_before,
-        json_string, parse_cutoff, write_csv, write_json,
+        json_string, parse_cutoff, tally, write_csv, write_json,
     };
-    use crate::app::zone::Zone;
+    use crate::{Config, app::zone::Zone};
+
+    /// A message row as [`Message::stream_rows`] returns it.
+    fn row(rowid: i32, date: i64, chat_id: Option<i32>, deleted_from: Option<i32>) -> Message {
+        let mut message = Config::fake_message_with_text("hi");
+        message.rowid = rowid;
+        message.guid = format!("guid-{rowid}");
+        message.date = date;
+        message.chat_id = chat_id;
+        message.deleted_from = deleted_from;
+        message
+    }
+
+    /// The messages in [`fake_db`], in the export query's date order.
+    fn fake_rows() -> Vec<Message> {
+        vec![
+            row(1, 694224000000000000, Some(1), None),
+            row(3, 694224000000000000, Some(2), None),
+            row(5, 696902400000000000, None, Some(3)),
+            row(2, 707270400000000000, Some(1), None),
+            row(4, 707270400000000000, Some(4), None),
+        ]
+    }
 
     fn chat_ids(summaries: &[ChatSummary]) -> Vec<Vec<i32>> {
         summaries.iter().map(|s| s.chat_ids.clone()).collect()
@@ -447,7 +530,14 @@ mod tests {
             representatives: &representatives,
             participants_by_chat: &participants,
         };
-        build_summaries(&db, &Capabilities::determine(&db).unwrap(), &conversations).unwrap()
+        let activity = tally(fake_rows().into_iter().map(Ok), |message| {
+            message
+                .chat_rowid()
+                .and_then(|id| deduplicated.get(&id))
+                .copied()
+        })
+        .unwrap();
+        build_summaries(&db, &conversations, &activity).unwrap()
     }
 
     fn utc() -> FixedOffset {
@@ -459,6 +549,45 @@ mod tests {
         assert_eq!(ReportFormat::from_cli("csv"), Some(ReportFormat::Csv));
         assert_eq!(ReportFormat::from_cli("JSON"), Some(ReportFormat::Json));
         assert_eq!(ReportFormat::from_cli("txt"), None);
+    }
+
+    #[test]
+    fn tally_counts_a_message_in_two_chats_once_for_its_first_chat() {
+        // Message 7 is joined to chats 1 and 2; the export writes it to the
+        // chat of its first row only (issue #135)
+        let rows = vec![row(7, 10, Some(1), None), row(7, 10, Some(2), None)];
+        let conversations = HashMap::from([(1, 100), (2, 200)]);
+
+        let activity = tally(rows.into_iter().map(Ok), |message| {
+            message
+                .chat_rowid()
+                .and_then(|id| conversations.get(&id))
+                .copied()
+        })
+        .unwrap();
+
+        assert_eq!(activity[&100].message_count, 1);
+        assert!(!activity.contains_key(&200));
+    }
+
+    #[test]
+    fn tally_skips_tapbacks_rendered_in_their_parent() {
+        let mut tapback = row(8, 20, Some(1), None);
+        tapback.associated_message_type = Some(2000);
+        tapback.associated_message_guid = Some("p:0/guid-7".to_string());
+        let rows = vec![row(7, 10, Some(1), None), tapback];
+
+        let activity = tally(rows.into_iter().map(Ok), |_| Some(1)).unwrap();
+
+        assert_eq!(activity[&1].message_count, 1);
+        assert_eq!(activity[&1].last_message, Some(10));
+    }
+
+    #[test]
+    fn tally_skips_messages_without_a_conversation() {
+        let rows = vec![row(9, 10, None, None)];
+        let activity = tally(rows.into_iter().map(Ok), |message| message.chat_rowid()).unwrap();
+        assert!(activity.is_empty());
     }
 
     #[test]
