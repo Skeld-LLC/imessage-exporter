@@ -203,6 +203,26 @@ mod tests {
     }
 
     #[test]
+    fn rows_read_unsent_parts_from_xml_summary_when_date_edited_is_zero() {
+        // The summary parser also accepts XML plists, so the `rp` check must too.
+        let db = body_db();
+        let binary = plist::Value::from_file("test_data/edited_message/Deleted.plist").unwrap();
+        let mut summary = Vec::new();
+        binary.to_writer_xml(&mut summary).unwrap();
+        let body = fs::read("test_data/typedstream/Blank").unwrap();
+        insert_body(&db, 1, Value::Blob(body), None);
+        db.execute(
+            "UPDATE message SET date_edited = 0, message_summary_info = ?1 WHERE rowid = 1",
+            rusqlite::params![summary],
+        )
+        .unwrap();
+        let rows = messages(&db);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].is_edited());
+        assert!(rows[0].is_fully_unsent());
+    }
+
+    #[test]
     fn rows_ignore_edit_history_without_date_edited_or_unsent_parts() {
         // An edit-only summary with `date_edited` 0 is not treated as edited.
         let db = body_db();
