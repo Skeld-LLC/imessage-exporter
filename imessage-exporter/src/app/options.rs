@@ -105,7 +105,7 @@ pub struct Options {
     pub use_message_times: bool,
     /// Whether to include the "Read by" note in exported messages.
     pub show_read_receipts: bool,
-    /// Per-chat activity report to print instead of exporting.
+    /// Per-conversation activity report to print instead of exporting.
     pub chat_report: Option<ChatReport>,
 }
 
@@ -638,14 +638,14 @@ fn get_command() -> Command {
         .arg(
             Arg::new(OPTION_CHAT_REPORT)
                 .long(OPTION_CHAT_REPORT)
-                .help(format!("Print a report of every chat and exit\nEach row lists the chat identifier, display name, service, participant handles,\nmessage count, and the date of the last message\nWrites to stdout unless --{OPTION_REPORT_PATH} is set\nConflicts with --{OPTION_EXPORT_TYPE} and --{OPTION_DIAGNOSTIC}\n"))
+                .help(format!("Print a report of every conversation and exit\nOne row per conversation as the exporter writes it, so chats merged across\nservices count as one; messages in Recently Deleted are included\nEach row lists the chat IDs, chat identifier, display name, services, participant\nhandles, message count, and the date of the last message\nWrites to stdout unless --{OPTION_REPORT_PATH} is set\nConflicts with --{OPTION_EXPORT_TYPE} and --{OPTION_DIAGNOSTIC}\n"))
                 .display_order(19)
                 .value_name(SUPPORTED_REPORT_FORMATS),
         )
         .arg(
             Arg::new(OPTION_LAST_MESSAGE_BEFORE)
                 .long(OPTION_LAST_MESSAGE_BEFORE)
-                .help(format!("Only report chats whose last message was sent before this date\nChats with no messages are also included\nRequires --{OPTION_CHAT_REPORT}\n"))
+                .help(format!("Only report conversations whose last message was sent before this date\nConversations with no messages are also included\nRequires --{OPTION_CHAT_REPORT}\n"))
                 .display_order(20)
                 .value_name("YYYY-MM-DD"),
         )

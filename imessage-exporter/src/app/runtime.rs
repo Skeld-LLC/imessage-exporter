@@ -655,7 +655,7 @@ impl Config {
     pub fn start(&self) -> Result<(), RuntimeError> {
         // The report goes to stdout, so skip the trailing status line
         if let Some(report) = &self.options.chat_report {
-            return chat_report::run(self.data_source.db(), report, &self.options.timezone);
+            return chat_report::run(self, report);
         }
 
         if self.options.diagnostic {

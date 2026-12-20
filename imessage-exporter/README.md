@@ -143,15 +143,17 @@ The [releases page](https://github.com/ReagentX/imessage-exporter/releases) prov
         For sent messages: time from sending to delivery
 
 --chat-report <csv, json>
-        Print a report of every chat and exit
-        Each row lists the chat identifier, display name, service, participant handles,
-        message count, and the date of the last message
+        Print a report of every conversation and exit
+        One row per conversation as the exporter writes it, so chats merged across
+        services count as one; messages in Recently Deleted are included
+        Each row lists the chat IDs, chat identifier, display name, services, participant
+        handles, message count, and the date of the last message
         Writes to stdout unless --report-path is set
         Conflicts with --format and --diagnostics
 
 --last-message-before <YYYY-MM-DD>
-        Only report chats whose last message was sent before this date
-        Chats with no messages are also included
+        Only report conversations whose last message was sent before this date
+        Conversations with no messages are also included
         Requires --chat-report
 
 --report-path <path/to/report>
@@ -233,20 +235,20 @@ Export messages from participants using email addresses but not phone numbers as
 imessage-exporter -f html -t "@"
 ```
 
-List every chat with its participants, message count, and last message date as `csv`:
+List every conversation with its participants, message count, and last message date as `csv`:
 
 ```zsh
 imessage-exporter --chat-report csv
 ```
 
 ```txt
-chat_id,chat_identifier,display_name,service,participants,message_count,last_message_date
+chat_ids,chat_identifier,display_name,services,participants,message_count,last_message_date
 3,jane@example.com,,iMessage,jane@example.com,0,
-2,+15555550100,,SMS,+15555550100,1,2020-01-06T02:40:00-08:00
+2;4,+15555550100,,SMS;iMessage,+15555550100,5,2020-01-06T02:40:00-08:00
 1,chat100,Book Club,iMessage,+15555550100;jane@example.com,2,2024-10-07T06:20:00-07:00
 ```
 
-Write the chats with no messages since `2024-01-01` to `~/quiet-chats.json`:
+Write the conversations with no messages since `2024-01-01` to `~/quiet-chats.json`:
 
 ```zsh
 imessage-exporter --chat-report json --last-message-before 2024-01-01 --report-path ~/quiet-chats.json
@@ -254,12 +256,12 @@ imessage-exporter --chat-report json --last-message-before 2024-01-01 --report-p
 
 ```json
 [
-  {"chat_id": 3, "chat_identifier": "jane@example.com", "display_name": null, "service": "iMessage", "participants": ["jane@example.com"], "message_count": 0, "last_message_date": null},
-  {"chat_id": 2, "chat_identifier": "+15555550100", "display_name": null, "service": "SMS", "participants": ["+15555550100"], "message_count": 1, "last_message_date": "2020-01-06T02:40:00-08:00"}
+  {"chat_ids": [3], "chat_identifier": "jane@example.com", "display_name": null, "services": ["iMessage"], "participants": ["jane@example.com"], "message_count": 0, "last_message_date": null},
+  {"chat_ids": [2, 4], "chat_identifier": "+15555550100", "display_name": null, "services": ["SMS", "iMessage"], "participants": ["+15555550100"], "message_count": 5, "last_message_date": "2020-01-06T02:40:00-08:00"}
 ]
 ```
 
-Chats are listed oldest first, with chats that have no messages at the top. Dates use the local time zone, and `--last-message-before` uses midnight on that date, like `--start-date` and `--end-date`.
+Conversations are listed oldest first, with conversations that have no messages at the top. A conversation the exporter merges from several chat rows, such as the same person over SMS and iMessage, is one row, and `chat_ids` lists every row in it. Dates use the local time zone, and `--last-message-before` uses midnight on that date, like `--start-date` and `--end-date`.
 
 ## Features
 

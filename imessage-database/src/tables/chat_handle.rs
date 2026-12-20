@@ -7,9 +7,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::{
     error::table::TableError,
     tables::{
+        capabilities::Capabilities,
         chat::Chat,
         diagnostic::{ChatHandleDiagnostic, column_exists},
         handle::HandleGroups,
+        messages::query_parts::from_clause,
         table::{CHAT_HANDLE_JOIN, CHAT_MESSAGE_JOIN, MESSAGE, Table},
     },
     util::union_find::UnionFind,
@@ -394,6 +396,15 @@ ORDER BY chat;
     }
 }
 
+/// Message count and latest message date for one deduplicated conversation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationActivity {
+    /// Number of distinct messages in the conversation, including recoverable ones.
+    pub message_count: i64,
+    /// Latest `message.date` in the conversation, if any message has a date.
+    pub last_message: Option<i64>,
+}
+
 // MARK: Representatives
 impl ChatToHandle {
     /// Return the latest message date for each chat row ID.
@@ -438,36 +449,75 @@ impl ChatToHandle {
         Ok(last_activity)
     }
 
-    /// Return the number of messages joined to each chat row ID.
+    /// Return the message count and latest message date for each
+    /// deduplicated conversation.
     ///
-    /// We count rows in `chat_message_join`, so a message that belongs to
-    /// more than one chat counts once in each. We omit chats without messages
-    /// from the result.
+    /// Messages are assigned to chats the same way the exporter assigns them:
+    /// by `chat_message_join`, or by `chat_recoverable_message_join` for
+    /// messages in Recently Deleted when that table exists. Each chat row is
+    /// then mapped to its conversation through `deduplicated_chats`, so rows
+    /// that [`ChatToHandle::dedupe`] merged are counted together. A message
+    /// joined to more than one row of the same conversation counts once.
+    /// Messages whose chat row is not in `deduplicated_chats` are skipped,
+    /// as the exporter writes them to the orphaned folder. Conversations
+    /// without messages are omitted from the result.
+    ///
+    /// - `capabilities`: the schema capabilities, from [`Capabilities::determine`]
+    /// - `deduplicated_chats`: map from each chat row ID to its deduplicated ID, from [`ChatToHandle::dedupe`]
     ///
     /// # Example:
     ///
     /// ```no_run
+    /// use std::collections::HashMap;
     /// use imessage_database::util::dirs::default_db_path;
     /// use imessage_database::tables::table::get_connection;
+    /// use imessage_database::tables::capabilities::Capabilities;
     /// use imessage_database::tables::chat_handle::ChatToHandle;
     ///
     /// let db_path = default_db_path().unwrap();
     /// let conn = get_connection(&db_path).unwrap();
-    /// let message_counts = ChatToHandle::get_message_counts(&conn);
+    /// let capabilities = Capabilities::determine(&conn).unwrap();
+    /// let activity = ChatToHandle::get_conversation_activity(&conn, &capabilities, &HashMap::new());
     /// ```
-    pub fn get_message_counts(db: &Connection) -> Result<HashMap<i32, i64>, TableError> {
+    pub fn get_conversation_activity(
+        db: &Connection,
+        capabilities: &Capabilities,
+        deduplicated_chats: &HashMap<i32, i32>,
+    ) -> Result<HashMap<i32, ConversationActivity>, TableError> {
+        let chat_column = if capabilities.recoverable_messages {
+            "COALESCE(c.chat_id, d.chat_id)"
+        } else {
+            "c.chat_id"
+        };
         let mut statement = db.prepare(&format!(
-            "SELECT chat_id, COUNT(*) FROM {CHAT_MESSAGE_JOIN} GROUP BY chat_id"
+            "SELECT DISTINCT {chat_column}, m.ROWID, m.date {} WHERE {chat_column} IS NOT NULL",
+            from_clause(capabilities)
         ))?;
-        let rows =
-            statement.query_map([], |row| Ok((row.get::<_, i32>(0)?, row.get::<_, i64>(1)?)))?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i32>(0)?,
+                row.get::<_, i32>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
 
-        let mut message_counts = HashMap::new();
+        let mut seen: HashSet<(i32, i32)> = HashSet::new();
+        let mut activity: HashMap<i32, ConversationActivity> = HashMap::new();
         for row in rows {
-            let (chat_id, count) = row?;
-            message_counts.insert(chat_id, count);
+            let (chat_id, message_id, date) = row?;
+            let Some(conversation) = deduplicated_chats.get(&chat_id) else {
+                continue;
+            };
+            if !seen.insert((*conversation, message_id)) {
+                continue;
+            }
+            let entry = activity.entry(*conversation).or_default();
+            entry.message_count += 1;
+            if let Some(date) = date {
+                entry.last_message = Some(entry.last_message.map_or(date, |last| last.max(date)));
+            }
         }
-        Ok(message_counts)
+        Ok(activity)
     }
 
     /// Choose one chat row to represent each deduplicated conversation.
@@ -546,7 +596,7 @@ impl ChatToHandle {
 // MARK: Tests
 #[cfg(test)]
 mod tests {
-    use crate::tables::chat_handle::ChatToHandle;
+    use crate::tables::{capabilities::Capabilities, chat_handle::ChatToHandle};
     use std::collections::{BTreeSet, HashMap, HashSet};
 
     #[test]
@@ -929,32 +979,95 @@ mod tests {
         assert_eq!(activity[&2], 20);
     }
 
-    #[test]
-    fn message_counts_group_by_chat() {
+    fn activity_db(recoverable: bool) -> rusqlite::Connection {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
-             INSERT INTO chat_message_join VALUES (1, 1), (1, 2), (2, 3), (3, 2);",
+            "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, date INTEGER);
+             CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY);
+             CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+             INSERT INTO message VALUES (1, 10), (2, 30), (3, 20), (4, 50), (5, 40), (6, 60);
+             -- Chats 1 and 2 are one conversation; chat 3 is another.
+             -- Message 2 is joined to both rows of the same conversation.
+             -- Message 6 has no chat at all.
+             INSERT INTO chat_message_join VALUES (1, 1), (1, 2), (2, 2), (2, 3), (3, 5);",
         )
         .unwrap();
-
-        let counts = ChatToHandle::get_message_counts(&db).unwrap();
-
-        assert_eq!(counts.len(), 3);
-        assert_eq!(counts[&1], 2);
-        assert_eq!(counts[&2], 1);
-        assert_eq!(counts[&3], 1);
+        if recoverable {
+            db.execute_batch(
+                "CREATE TABLE chat_recoverable_message_join (chat_id INTEGER, message_id INTEGER);
+                 -- Message 4 is in Recently Deleted, from chat 3.
+                 INSERT INTO chat_recoverable_message_join VALUES (3, 4);",
+            )
+            .unwrap();
+        }
+        db
     }
 
     #[test]
-    fn message_counts_omit_chats_without_messages() {
-        let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);")
-            .unwrap();
+    fn conversation_activity_merges_deduplicated_rows() {
+        let db = activity_db(false);
+        let deduplicated = HashMap::from([(1, 0), (2, 0), (3, 1)]);
 
-        let counts = ChatToHandle::get_message_counts(&db).unwrap();
+        let activity = ChatToHandle::get_conversation_activity(
+            &db,
+            &Capabilities::determine(&db).unwrap(),
+            &deduplicated,
+        )
+        .unwrap();
 
-        assert!(counts.is_empty());
+        assert_eq!(activity.len(), 2);
+        assert_eq!(activity[&0].message_count, 3);
+        assert_eq!(activity[&0].last_message, Some(30));
+        assert_eq!(activity[&1].message_count, 1);
+        assert_eq!(activity[&1].last_message, Some(40));
+    }
+
+    #[test]
+    fn conversation_activity_includes_recoverable_messages() {
+        let db = activity_db(true);
+        let deduplicated = HashMap::from([(1, 0), (2, 0), (3, 1)]);
+
+        let activity = ChatToHandle::get_conversation_activity(
+            &db,
+            &Capabilities::determine(&db).unwrap(),
+            &deduplicated,
+        )
+        .unwrap();
+
+        assert_eq!(activity[&0].message_count, 3);
+        assert_eq!(activity[&1].message_count, 2);
+        assert_eq!(activity[&1].last_message, Some(50));
+    }
+
+    #[test]
+    fn conversation_activity_skips_chats_outside_the_map() {
+        let db = activity_db(false);
+        let deduplicated = HashMap::from([(3, 1)]);
+
+        let activity = ChatToHandle::get_conversation_activity(
+            &db,
+            &Capabilities::determine(&db).unwrap(),
+            &deduplicated,
+        )
+        .unwrap();
+
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[&1].message_count, 1);
+    }
+
+    #[test]
+    fn conversation_activity_omits_conversations_without_messages() {
+        let db = activity_db(false);
+        let deduplicated = HashMap::from([(1, 0), (2, 0), (3, 1), (7, 2)]);
+
+        let activity = ChatToHandle::get_conversation_activity(
+            &db,
+            &Capabilities::determine(&db).unwrap(),
+            &deduplicated,
+        )
+        .unwrap();
+
+        assert!(!activity.contains_key(&2));
     }
 
     // MARK: Display names
