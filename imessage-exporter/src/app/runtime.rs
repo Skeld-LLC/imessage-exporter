@@ -383,14 +383,24 @@ impl Config {
             return Ok(());
         };
 
+        // `real_chatrooms` values are deduplicated conversation labels, not chat
+        // row IDs. A chat missing from that map (no participants and no
+        // `chat_lookup` link) merges with nothing, so it stands alone; never
+        // compare its row ID against the labels.
         let mut conversations: BTreeSet<i32> = BTreeSet::new();
+        let mut standalone = 0;
         for chat_id in requested {
             if !self.chatrooms.contains_key(chat_id) {
                 return Err(RuntimeError::InvalidOptions(format!(
                     "Chat ID {chat_id} does not exist in the chat table!"
                 )));
             }
-            conversations.insert(*self.real_chatrooms.get(chat_id).unwrap_or(chat_id));
+            match self.real_chatrooms.get(chat_id) {
+                Some(real_id) => {
+                    conversations.insert(*real_id);
+                }
+                None => standalone += 1,
+            }
         }
 
         // Include every row of each selected conversation, not only the requested rows.
@@ -402,10 +412,11 @@ impl Config {
                 .map(|(chat_id, _)| *chat_id),
         );
 
+        let conversation_count = conversations.len() + standalone;
         eprintln!(
             "Exporting {} conversation{} from {} chat{}...",
-            conversations.len(),
-            if conversations.len() == 1 { "" } else { "s" },
+            conversation_count,
+            if conversation_count == 1 { "" } else { "s" },
             selected.len(),
             if selected.len() == 1 { "" } else { "s" },
         );
@@ -1791,7 +1802,9 @@ mod chat_filter_tests {
         );
     }
 
-    /// Build an app with chats 1-5, where rows 2 and 4 merge into conversation 2.
+    /// Build an app with chats 1-5, where rows 2 and 4 merge into one
+    /// conversation. Like `ChatToHandle::dedupe`, the map values are labels
+    /// counted from 0, not chat row IDs.
     fn app_with_merged_chats(chat_ids: &[i32]) -> Config {
         let mut options = Options::fake_options(ExportType::Html);
         options.chat_ids = Some(chat_ids.iter().copied().collect());
@@ -1802,8 +1815,23 @@ mod chat_filter_tests {
             chat.rowid = rowid;
             app.chatrooms.insert(rowid, chat);
         }
-        app.real_chatrooms = HashMap::from([(1, 1), (2, 2), (3, 3), (4, 2), (5, 5)]);
+        app.real_chatrooms = HashMap::from([(1, 0), (2, 1), (3, 2), (4, 1), (5, 3)]);
         app
+    }
+
+    #[test]
+    fn chat_id_without_dedupe_label_selects_only_that_chat() {
+        // Chat 3 has no participants and no `chat_lookup` link, so dedupe
+        // leaves it out. Its row ID equals the label of chats 2 and 4, which
+        // must not be pulled in.
+        let mut app = app_with_merged_chats(&[3]);
+        app.real_chatrooms = HashMap::from([(1, 0), (2, 3), (4, 3), (5, 1)]);
+        app.resolve_selected_chats().unwrap();
+
+        assert_eq!(
+            app.options.query_context.selected_chat_ids,
+            Some(BTreeSet::from([3]))
+        );
     }
 
     #[test]
