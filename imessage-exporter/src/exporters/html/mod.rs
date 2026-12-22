@@ -26,6 +26,7 @@ use crate::{
             reply::{build_replies, build_tapbacks},
             tapback::resolve_tapback,
             time::message_time,
+            transcript::{transcript_label, transcript_notice},
         },
     },
 };
@@ -113,6 +114,20 @@ impl<'a> MessageWriter<'a> for HTML<'a> {
 
     fn write_file_header(file: &mut BufWriter<File>) -> Result<(), RuntimeError> {
         HTML::write_headers(file)
+    }
+
+    fn write_transcript_notice(
+        file: &mut BufWriter<File>,
+        sharer: &str,
+    ) -> Result<(), RuntimeError> {
+        file.write_all(b"<div class=\"announcement transcript_notice\">\n")?;
+        for paragraph in transcript_notice(sharer) {
+            file.write_all(b"    <p>")?;
+            file.write_all(sanitize_html(&paragraph).as_bytes())?;
+            file.write_all(b"</p>\n")?;
+        }
+        file.write_all(b"</div>\n")?;
+        Ok(())
     }
 
     fn write_file_footer(file: &mut BufWriter<File>) -> Result<(), RuntimeError> {
@@ -426,6 +441,11 @@ impl<'a> MessageFormatter<'a> for HTML<'a> {
             None
         };
 
+        let sender = self.config.who(
+            message.handle_id,
+            message.is_from_me(),
+            &message.destination_caller_id,
+        );
         let vm = MessageVM {
             guid: &message.guid,
             anchor_id: message.is_reply() && !is_reply,
@@ -435,11 +455,10 @@ impl<'a> MessageFormatter<'a> for HTML<'a> {
             date,
             read_after,
             reply_anchor,
-            sender: self.config.who(
-                message.handle_id,
-                message.is_from_me(),
-                &message.destination_caller_id,
-            ),
+            sender,
+            transcript_label: message
+                .transcript_sharing_target
+                .and_then(|target| transcript_label(target, sender)),
             is_deleted: message.is_deleted(),
             subject: message.subject.as_deref(),
             shareplay: message

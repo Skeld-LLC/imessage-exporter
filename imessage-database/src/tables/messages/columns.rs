@@ -365,6 +365,7 @@ impl Message {
             edited_parts: None,
             is_unattributed: false,
             conversation_av_mode: None,
+            transcript_sharing_target: None,
         };
         message.parse_body(
             bytes(row, columns.attributed_body),
@@ -430,6 +431,7 @@ mod tests {
                 edited_parts: None,
                 is_unattributed: false,
                 conversation_av_mode: None,
+                transcript_sharing_target: None,
             };
             let column = |name| row.as_ref().column_index(name).ok();
             message.parse_body(
@@ -596,6 +598,10 @@ mod tests {
         assert_eq!(
             mapped.conversation_av_mode, named.conversation_av_mode,
             "conversation_av_mode"
+        );
+        assert_eq!(
+            mapped.transcript_sharing_target, named.transcript_sharing_target,
+            "transcript_sharing_target"
         );
         assert_eq!(mapped.rowid, named.rowid, "rowid");
         assert_eq!(mapped.guid, named.guid, "guid");

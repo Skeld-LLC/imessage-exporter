@@ -12,7 +12,7 @@ use crate::{
 use imessage_database::tables::{
     messages::{
         Message,
-        models::{BubbleComponent, ConversationAVMode},
+        models::{BubbleComponent, ConversationAVMode, TranscriptSharingTarget},
     },
     table::FITNESS_RECEIVER,
 };
@@ -470,4 +470,31 @@ fn can_format_txt_url_message_without_payload_uses_text_fallback() {
     let expected = "May 17, 2022  5:29:42 PM\nMe\nhttps://example.com\n\n";
 
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn can_format_txt_transcript_labels() {
+    let mut config = config(ExportType::Txt);
+    with_contact(&mut config, 999999, "Sample Contact");
+    let exporter = TXT::new(&config).unwrap();
+
+    for (target, label) in [
+        (
+            TranscriptSharingTarget::EmergencyServices,
+            "Sample Contact to: Emergency Services\n",
+        ),
+        (
+            TranscriptSharingTarget::Dispatcher,
+            "Information sent to dispatcher\n",
+        ),
+        (TranscriptSharingTarget::Unknown(9), ""),
+    ] {
+        let mut message = received("Need help", 999999);
+        message.transcript_sharing_target = Some(target);
+
+        let actual = render(&exporter, &message);
+        let expected = format!("May 17, 2022  5:29:42 PM\nSample Contact\n{label}Need help\n\n");
+
+        assert_eq!(actual, expected);
+    }
 }

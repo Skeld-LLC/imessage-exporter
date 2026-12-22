@@ -312,3 +312,84 @@ mod conversation_av_mode_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod transcript_sharing_target_tests {
+    use plist::{Dictionary, Value};
+
+    use crate::tables::messages::{Message, models::TranscriptSharingTarget};
+
+    /// Build a binary `message_summary_info` plist with `tsmt` set to `value`.
+    fn summary(value: Value) -> Vec<u8> {
+        let mut dict = Dictionary::new();
+        dict.insert("tsmt".to_string(), value);
+        let mut bytes = vec![];
+        Value::Dictionary(dict)
+            .to_writer_binary(&mut bytes)
+            .unwrap();
+        bytes
+    }
+
+    fn parsed(summary: Option<&[u8]>) -> Message {
+        let mut msg = Message::blank();
+        msg.parse_body(None, summary, false);
+        msg
+    }
+
+    #[test]
+    fn reads_each_target() {
+        for (raw, target) in [
+            (1, TranscriptSharingTarget::EmergencyServices),
+            (2, TranscriptSharingTarget::Dispatcher),
+            (9, TranscriptSharingTarget::Unknown(9)),
+        ] {
+            let bytes = summary(Value::Integer(raw.into()));
+            assert_eq!(
+                parsed(Some(&bytes)).transcript_sharing_target,
+                Some(target),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn absent_summary_has_no_target() {
+        assert_eq!(parsed(None).transcript_sharing_target, None);
+    }
+
+    #[test]
+    fn summary_without_key_has_no_target() {
+        let mut dict = Dictionary::new();
+        dict.insert("ust".to_string(), Value::Boolean(true));
+        let mut bytes = vec![];
+        Value::Dictionary(dict)
+            .to_writer_binary(&mut bytes)
+            .unwrap();
+        assert_eq!(parsed(Some(&bytes)).transcript_sharing_target, None);
+    }
+
+    #[test]
+    fn non_integer_target_is_none() {
+        for value in [Value::Integer((-1).into()), Value::String("1".to_string())] {
+            let bytes = summary(value);
+            assert_eq!(parsed(Some(&bytes)).transcript_sharing_target, None);
+        }
+    }
+
+    #[test]
+    fn reads_target_alongside_edits() {
+        // `tsmt` sits next to other summary keys on a real row.
+        let mut dict = Dictionary::new();
+        dict.insert("tsmt".to_string(), Value::Integer(2.into()));
+        dict.insert("amc".to_string(), Value::Integer(1.into()));
+        dict.insert("ust".to_string(), Value::Boolean(true));
+        let mut bytes = vec![];
+        Value::Dictionary(dict)
+            .to_writer_binary(&mut bytes)
+            .unwrap();
+        assert_eq!(
+            parsed(Some(&bytes)).transcript_sharing_target,
+            Some(TranscriptSharingTarget::Dispatcher)
+        );
+    }
+}

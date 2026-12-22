@@ -26,6 +26,7 @@ This tool targets the current latest public release for Messages.app. It may wor
   - Detects the service a message was sent from
     - In HTML exports, balloons are colored correctly for the service they were sent with
     - Supports iMessage, SMS, MMS, RCS, and Satellite (iMessage Lite)
+      - Shared Emergency SOS via satellite transcripts open with the notice Messages shows, and each message is labeled with who it was sent to
   - Displays translated message content alongside the original text
   - Resolves contact names from the Contacts database when available
 - Formatted Text

@@ -209,7 +209,7 @@ use crate::{
             columns::MessageColumns,
             models::{
                 BubbleComponent, ConversationAVMode, FilterAction, GroupAction, Service,
-                SharedLocation,
+                SharedLocation, TranscriptSharingTarget,
             },
             query_parts::{from_clause, message_query, prepare_message_query},
         },
@@ -218,6 +218,7 @@ use crate::{
             flatten_row, open_blob,
         },
     },
+    util::plist::may_hold_plist_key,
     util::{
         bundle_id::parse_balloon_bundle_id,
         dates::{readable_diff, to_utc},
@@ -316,6 +317,12 @@ pub struct Message {
     /// when the key is absent or not an unsigned integer. The default mode
     /// in Messages for an absent key is [`ConversationAVMode::Video`].
     pub conversation_av_mode: Option<ConversationAVMode>,
+    /// `tsmt` from `message_summary_info`: who a message in a shared
+    /// emergency transcript was sent to. `None` when the key is absent or not
+    /// an unsigned integer. Only transcript sharing chats
+    /// ([`Chat::is_transcript_sharing`](crate::tables::chat::Chat::is_transcript_sharing))
+    /// are expected to set it.
+    pub transcript_sharing_target: Option<TranscriptSharingTarget>,
 }
 
 // MARK: Rows
@@ -517,6 +524,11 @@ fn read_av_mode(summary: &Value) -> Option<ConversationAVMode> {
     )
 }
 
+/// Decode an unsigned `tsmt` integer from `message_summary_info`.
+fn read_transcript_sharing_target(summary: &Value) -> Option<TranscriptSharingTarget> {
+    TranscriptSharingTarget::from_code(summary.as_dictionary()?.get("tsmt")?.as_unsigned_integer())
+}
+
 /// `true` for `true` or a nonzero integer under `uat` in `message_summary_info`.
 fn marks_unattributed(summary: &Value) -> bool {
     match summary.as_dictionary().and_then(|dict| dict.get("uat")) {
@@ -537,7 +549,8 @@ impl Message {
     ///
     /// - edited messages ([`Self::is_edited`]), to populate [`Self::edited_parts`];
     /// - group events (`item_type` 1–3), to populate [`Self::is_unattributed`];
-    /// - FaceTime or SharePlay rows (`item_type` 6), to populate [`Self::conversation_av_mode`].
+    /// - FaceTime or SharePlay rows (`item_type` 6), to populate [`Self::conversation_av_mode`];
+    /// - summaries that may hold `tsmt`, to populate [`Self::transcript_sharing_target`].
     ///
     /// Parsing is best effort: preserve parsed body components and edit
     /// metadata if text cannot be recovered.
@@ -551,7 +564,9 @@ impl Message {
         let is_group_event = matches!(self.item_type, 1..=3);
         let is_shareplay = self.is_shareplay();
         let is_edited = self.is_edited();
-        let summary = (is_group_event || is_shareplay || is_edited)
+        let may_be_shared_transcript =
+            message_summary_info.is_some_and(|bytes| may_hold_plist_key(bytes, b"tsmt"));
+        let summary = (is_group_event || is_shareplay || is_edited || may_be_shared_transcript)
             .then_some(message_summary_info)
             .flatten()
             .and_then(|bytes| Value::from_reader(Cursor::new(bytes)).ok());
@@ -565,6 +580,10 @@ impl Message {
             .as_ref()
             .filter(|_| is_shareplay)
             .and_then(read_av_mode);
+        let transcript_sharing_target = summary
+            .as_ref()
+            .filter(|_| may_be_shared_transcript)
+            .and_then(read_transcript_sharing_target);
 
         // Initialize variables for the text, components, and balloon bundle ID that will be parsed from the body
         let mut text = None;
@@ -632,6 +651,7 @@ impl Message {
         self.balloon_bundle_id = balloon_bundle_id;
         self.is_unattributed = is_unattributed;
         self.conversation_av_mode = conversation_av_mode;
+        self.transcript_sharing_target = transcript_sharing_target;
     }
 
     // MARK: Dates
@@ -1527,6 +1547,7 @@ impl Message {
             edited_parts: None,
             is_unattributed: false,
             conversation_av_mode: None,
+            transcript_sharing_target: None,
         }
     }
 }

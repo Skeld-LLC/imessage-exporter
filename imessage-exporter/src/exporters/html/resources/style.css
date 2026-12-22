@@ -225,7 +225,8 @@ div.genmoji_prompt {
 }
 
 span.unsent,
-span.transcription {
+span.transcription,
+span.transcript_label {
     opacity: var(--opacity-high);
 }
 
