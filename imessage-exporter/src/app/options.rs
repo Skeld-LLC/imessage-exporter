@@ -638,7 +638,7 @@ fn get_command() -> Command {
         .arg(
             Arg::new(OPTION_CHAT_REPORT)
                 .long(OPTION_CHAT_REPORT)
-                .help(format!("Print a report of every conversation and exit\nOne row per conversation as the exporter writes it, so chats merged across\nservices count as one; messages in Recently Deleted are included\nEach row lists the chat IDs, chat identifier, display name, services, participant\nhandles, message count, and the date of the last message\nWrites to stdout unless --{OPTION_REPORT_PATH} is set\nConflicts with --{OPTION_EXPORT_TYPE} and --{OPTION_DIAGNOSTIC}\n"))
+                .help(format!("Print a report of every conversation and exit\nOne row per conversation as the exporter writes it, so chats merged across\nservices count as one; messages in Recently Deleted are included\nChats with no participants are left out, as the export writes their messages\nto the orphaned file\nEach row lists the chat IDs, chat identifier, display name, services, participant\nhandles, message count, and the date of the last message\nWrites to stdout unless --{OPTION_REPORT_PATH} is set\nConflicts with --{OPTION_EXPORT_TYPE} and --{OPTION_DIAGNOSTIC}\n"))
                 .display_order(19)
                 .value_name(SUPPORTED_REPORT_FORMATS),
         )

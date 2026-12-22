@@ -24,7 +24,10 @@ use imessage_database::{
     util::{dates::to_utc, query_context::QueryContext},
 };
 
-use crate::app::{error::RuntimeError, runtime::Config, zone::Zone};
+use crate::{
+    app::{error::RuntimeError, runtime::Config, zone::Zone},
+    exporters::shared::driver::renders_top_level,
+};
 
 /// Supported report formats, as listed in the CLI help.
 pub const SUPPORTED_REPORT_FORMATS: &str = "csv, json";
@@ -94,10 +97,11 @@ pub fn parse_cutoff(date: &str, zone: &Zone) -> Result<DateTime<Utc>, RuntimeErr
 pub struct Conversations<'a> {
     /// Chat rows keyed by row ID.
     pub chats: &'a HashMap<i32, Chat>,
-    /// Map from each chat row ID to its conversation ID, from [`ChatToHandle::dedupe`].
+    /// Map from each chat row ID to its conversation ID, from
+    /// [`ChatToHandle::dedupe`](imessage_database::tables::chat_handle::ChatToHandle::dedupe).
     pub deduplicated_chats: &'a HashMap<i32, i32>,
     /// Map from each chat row ID to the row that names its conversation, from
-    /// [`ChatToHandle::representatives`].
+    /// [`ChatToHandle::representatives`](imessage_database::tables::chat_handle::ChatToHandle::representatives).
     pub representatives: &'a HashMap<i32, i32>,
     /// Participant handle row IDs keyed by chat row ID.
     pub participants_by_chat: &'a HashMap<i32, BTreeSet<i32>>,
@@ -139,13 +143,7 @@ where
         }
         last_row = Some(message.rowid);
 
-        // The same tests, in the same order, as the export driver
-        let rendered_in_parent =
-            message.is_tapback() || message.is_poll_vote() || message.is_poll_update();
-        if !message.is_edited() && rendered_in_parent {
-            continue;
-        }
-        if !message.is_announcement() && rendered_in_parent {
+        if !renders_top_level(&message) {
             continue;
         }
 

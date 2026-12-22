@@ -260,6 +260,16 @@ fn advance_progress(pb: &ExportProgress, current_message: &mut u64) {
     }
 }
 
+/// `true` when [`run_export`] writes `message` at the top level of a chat
+/// file. Tapbacks, poll votes and poll updates are rendered inside the message
+/// they belong to instead, unless they are announcements (an edited one, such
+/// as an unsent tapback, renders as its own announcement).
+pub fn renders_top_level(message: &Message) -> bool {
+    let rendered_in_parent =
+        message.is_tapback() || message.is_poll_vote() || message.is_poll_update();
+    !rendered_in_parent || (message.is_edited() && message.is_announcement())
+}
+
 /// Stream every message in the database, dispatching announcements and
 /// regular messages to `writer.format_announcement` /
 /// `writer.format_message_into`. Tapbacks, poll votes and poll updates are
@@ -324,7 +334,7 @@ where
 
         // Tapbacks, poll votes, and poll updates are rendered in context by
         // their parent messages, never at the top level, so we can skip them here
-        if !msg.is_edited() && (msg.is_tapback() || msg.is_poll_vote() || msg.is_poll_update()) {
+        if !renders_top_level(&msg) {
             advance_progress(&writer.state().pb, &mut current_message);
             continue;
         }
@@ -335,8 +345,8 @@ where
             let file = get_or_create_file_for(writer, &msg)?;
             file.write_all(msg_buf.as_bytes())?;
         }
-        // Message tapbacks and poll votes are rendered in context, so no need to render them separately
-        else if !msg.is_tapback() && !msg.is_poll_vote() && !msg.is_poll_update() {
+        // Everything else that reaches here renders at the top level
+        else {
             msg_buf.clear();
             match writer.format_message_into(&msg, RenderContext::TopLevel, &mut msg_buf) {
                 Ok(()) => {
