@@ -131,6 +131,44 @@ mod tests {
     }
 
     #[test]
+    fn is_edited_when_part_unsent_without_date_edited() {
+        let mut m = Message::blank();
+        m.edited_parts = Some(EditedMessage {
+            parts: vec![
+                EditedMessagePart {
+                    status: EditStatus::Original,
+                    edit_history: vec![],
+                    unsend_failed: false,
+                },
+                EditedMessagePart {
+                    status: EditStatus::Unsent,
+                    edit_history: vec![],
+                    unsend_failed: false,
+                },
+            ],
+            unsupported_handles: vec![],
+        });
+
+        assert_eq!(m.date_edited, 0);
+        assert!(m.is_edited());
+    }
+
+    #[test]
+    fn is_not_edited_when_parts_original_without_date_edited() {
+        let mut m = Message::blank();
+        m.edited_parts = Some(EditedMessage {
+            parts: vec![EditedMessagePart {
+                status: EditStatus::Original,
+                edit_history: vec![],
+                unsend_failed: false,
+            }],
+            unsupported_handles: vec![],
+        });
+
+        assert!(!m.is_edited());
+    }
+
+    #[test]
     fn can_get_fully_unsent_none() {
         let m = Message::blank();
 

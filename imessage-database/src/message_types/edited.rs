@@ -250,6 +250,14 @@ impl EditedMessage {
         }
     }
 
+    /// `true` when at least one body part was [unsent](EditStatus::Unsent).
+    #[must_use]
+    pub fn has_unsent_parts(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part.status, EditStatus::Unsent))
+    }
+
     /// Number of body parts tracked by this edit payload.
     #[must_use]
     pub fn items(&self) -> usize {
@@ -810,5 +818,14 @@ mod test_parser {
         let parsed = EditedMessage::from_map(&summary(2, vec![])).unwrap();
 
         assert!(parsed.parts.iter().all(|part| !part.unsend_failed));
+    }
+
+    #[test]
+    fn test_has_unsent_parts() {
+        let unsent = EditedMessage::from_map(&summary(2, vec![("rp", ints(&[1]))])).unwrap();
+        assert!(unsent.has_unsent_parts());
+
+        let original = EditedMessage::from_map(&summary(2, vec![])).unwrap();
+        assert!(!original.has_unsent_parts());
     }
 }

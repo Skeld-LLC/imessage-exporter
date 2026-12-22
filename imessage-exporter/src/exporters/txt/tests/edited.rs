@@ -228,3 +228,73 @@ fn can_format_txt_conversion_fully_unsent() {
 
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn can_format_txt_fully_unsent_without_date_edited() {
+    // Messages can record an unsend in `rp` while leaving `date_edited` at 0.
+    let config = config(ExportType::Txt);
+    let exporter = TXT::new(&config).unwrap();
+
+    let mut message = Config::fake_message();
+    message.date = SAMPLE_DATE;
+    message.text = None;
+    message.is_from_me = true;
+    message.chat_id = Some(0);
+    message.edited_parts = Some(EditedMessage {
+        parts: vec![EditedMessagePart {
+            status: EditStatus::Unsent,
+            edit_history: vec![],
+            unsend_failed: false,
+        }],
+        unsupported_handles: vec![],
+    });
+    message.components = vec![BubbleComponent::Retracted];
+
+    assert_eq!(message.date_edited, 0);
+    assert!(message.is_announcement());
+
+    let mut actual = String::new();
+    exporter.format_announcement(&message, &mut actual);
+    let expected = "May 17, 2022  5:29:42 PM You unsent a message!\n\n";
+
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn can_format_txt_part_unsent_without_date_edited() {
+    // With no edit date there is no elapsed time to report.
+    let config = config(ExportType::Txt);
+    let exporter = TXT::new(&config).unwrap();
+
+    let mut message = sent("Still here");
+    message.edited_parts = Some(EditedMessage {
+        parts: vec![
+            EditedMessagePart {
+                status: EditStatus::Original,
+                edit_history: vec![],
+                unsend_failed: false,
+            },
+            EditedMessagePart {
+                status: EditStatus::Unsent,
+                edit_history: vec![],
+                unsend_failed: false,
+            },
+        ],
+        unsupported_handles: vec![],
+    });
+    message.components = vec![
+        BubbleComponent::Run(vec![AttributedRange::text(
+            0,
+            10,
+            vec![TextEffect::Default],
+        )]),
+        BubbleComponent::Retracted,
+    ];
+
+    assert_eq!(message.date_edited, 0);
+
+    let actual = render(&exporter, &message);
+    let expected = "May 17, 2022  5:29:42 PM\nMe\nStill here\nYou unsent this message part!\n\n";
+
+    assert_eq!(actual, expected);
+}
