@@ -22,6 +22,7 @@
  - Robust error handling for malformed or invalid archives
 */
 
+use memchr::memmem;
 use plist::{Dictionary, Value};
 
 use crate::error::plist::PlistParseError;
@@ -390,6 +391,30 @@ pub fn get_float_from_nested_dict<'a>(payload: &'a Value, key: &'a str) -> Optio
         .as_real()
 }
 
+/// `true` when plist bytes may hold `key` as a dictionary key.
+///
+/// A binary plist stores an ASCII string shorter than 15 bytes as the marker
+/// `0x50 | len` followed by its bytes. Summary keys are that short, so this
+/// searches for the encoded key instead of decoding the plist for every row.
+/// The summary is parsed with `Value::from_reader`, which also reads XML,
+/// so the XML form of the key is checked too. A false positive costs one
+/// plist decode.
+pub(crate) fn may_hold_plist_key(summary: &[u8], key: &[u8]) -> bool {
+    if summary.starts_with(b"bplist") {
+        let Some(marker) = u8::try_from(key.len())
+            .ok()
+            .filter(|len| *len < 0x0F)
+            .map(|len| 0x50 | len)
+        else {
+            return false;
+        };
+        let encoded = [&[marker], key].concat();
+        return memmem::find(summary, &encoded).is_some();
+    }
+    let xml_key = [b"<key>", key, b"</key>"].concat();
+    memmem::find(summary, &xml_key).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,5 +550,27 @@ mod tests {
             parse_ns_keyed_archiver(&archive),
             Err(PlistParseError::RecursionLimit)
         ));
+    }
+
+    #[test]
+    fn may_hold_plist_key_finds_binary_and_xml_keys() {
+        use super::may_hold_plist_key;
+
+        let mut dict = Dictionary::new();
+        dict.insert(
+            "rp".to_string(),
+            Value::Array(vec![Value::Integer(0.into())]),
+        );
+        let mut binary = Vec::new();
+        Value::Dictionary(dict.clone())
+            .to_writer_binary(&mut binary)
+            .unwrap();
+        let mut xml = Vec::new();
+        Value::Dictionary(dict).to_writer_xml(&mut xml).unwrap();
+
+        assert!(may_hold_plist_key(&binary, b"rp"));
+        assert!(may_hold_plist_key(&xml, b"rp"));
+        assert!(!may_hold_plist_key(&binary, b"tsmt"));
+        assert!(!may_hold_plist_key(&xml, b"tsmt"));
     }
 }

@@ -179,10 +179,15 @@ pub trait MessageWriter<'a>: MessageFormatter<'a> {
     /// naming `sharer`, the person who contacted emergency services. Called
     /// after [`write_file_header`](Self::write_file_header) when the chat file
     /// is first created, so it precedes the first message.
+    ///
+    /// The default writes nothing, so a writer that has no place for the
+    /// notice needs no change.
     fn write_transcript_notice(
-        file: &mut BufWriter<File>,
-        sharer: &str,
-    ) -> Result<(), RuntimeError>;
+        _file: &mut BufWriter<File>,
+        _sharer: &str,
+    ) -> Result<(), RuntimeError> {
+        Ok(())
+    }
 
     /// Write a per-file footer. Called for every cached chat file and the
     /// orphaned file after iteration ends. Return `Ok(())` to emit nothing.
